@@ -102,7 +102,7 @@ Feature extension: Working-hours gate for Auto-start (SPEC-004)
 
 - Configurable Working hours.
 - Weekday gating (Monday-to-Friday).
-- Clipping, pausing, or otherwise limiting a block that runs past 17:00.
+- Clipping, pausing, or otherwise limiting a block that runs past 17:00. (A block is still never clipped; but the phase that crosses 17:00 is now the day's last — it finishes, then the timer stops: see `docs/SPEC-005-end-of-day-stop.md`.)
 - Gating manual starts of any kind.
 - Resetting the Presence window at the hours' edges or at midnight.
 - Any change to notifications, the chime, the overlay, or persistence.

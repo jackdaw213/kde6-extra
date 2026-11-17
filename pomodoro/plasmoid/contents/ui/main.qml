@@ -108,6 +108,7 @@ PlasmoidItem {
                 || next.deadline !== controller.state.deadline
                 || next.completedBlocks !== controller.state.completedBlocks
                 || next.pendingBreak !== controller.state.pendingBreak
+                || next.phaseStartedAt !== controller.state.phaseStartedAt
                 || next.continueEnabled !== controller.state.continueEnabled
                 || next.deskDeadline !== controller.state.deskDeadline
                 || next.deskDue !== controller.state.deskDue
@@ -152,6 +153,9 @@ PlasmoidItem {
                 case "notifyAutoStart":
                     root.notifierBridge.notifyAutoStart(effects[i].preset);
                     break;
+                case "notifyEndOfDay":
+                    root.notifierBridge.notifyEndOfDay();
+                    break;
                 }
             }
         }
@@ -164,6 +168,8 @@ PlasmoidItem {
                 completedBlocks: controller.state.completedBlocks,
                 cycleLength: controller.state.cycleLength,
                 pendingBreak: controller.state.pendingBreak,
+                // End-of-day rule (SPEC-005): when the running phase began.
+                phaseStartedAt: controller.state.phaseStartedAt || 0,
                 largeBreak: controller.state.largeBreak === true,
                 // Desk fields restore by wall clock like the main deadline; a
                 // due prompt must survive too or a restart would hide the overlay.
@@ -235,6 +241,8 @@ PlasmoidItem {
                 && typeof snap.preset.workMin === "number" && isFinite(snap.preset.workMin)
                 && typeof snap.preset.breakMin === "number" && isFinite(snap.preset.breakMin);
             var validCycle = snap && Number.isInteger(snap.cycleLength) && snap.cycleLength > 0;
+            var validPhaseStart = snap && typeof snap.phaseStartedAt === "number"
+                && isFinite(snap.phaseStartedAt) && snap.phaseStartedAt > 0;
             var validDesk = snap && typeof snap.deskDeadline === "number" && isFinite(snap.deskDeadline);
             var validPausedRem = snap && typeof snap.pausedRemainingMs === "number"
                 && isFinite(snap.pausedRemainingMs) && snap.pausedRemainingMs >= 0;
@@ -255,6 +263,8 @@ PlasmoidItem {
                     completedBlocks: snap.completedBlocks || 0,
                     cycleLength: validCycle ? snap.cycleLength : (root.cfgCycleLength || Machine.CYCLE_LENGTH_DEFAULT),
                     pendingBreak: snap.pendingBreak === true,
+                    // Legacy snapshots carry none: 0 = unknown, rule off (SPEC-005).
+                    phaseStartedAt: validPhaseStart ? snap.phaseStartedAt : 0,
                     continueEnabled: snap.phase === "wait",
                     largeBreak: snap.largeBreak === true,
                     deskDeadline: validDesk ? snap.deskDeadline : 0,
@@ -455,6 +465,9 @@ PlasmoidItem {
         id: notifierFallback
         function notifyAutoStart(presetLabel) {
             console.warn("pomodoro: notification module unavailable, auto-start notice skipped");
+        }
+        function notifyEndOfDay() {
+            console.warn("pomodoro: notification module unavailable, end-of-day notice skipped");
         }
     }
     readonly property var notifierBridge: notifierLoader.status === Loader.Ready && notifierLoader.item

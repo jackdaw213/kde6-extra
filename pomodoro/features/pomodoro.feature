@@ -327,3 +327,64 @@ Feature: Pomodoro panel widget
     Given the widget is idle at any hour outside Working hours
     When I click a preset, Enable, Continue, Skip, or Delay
     Then the action works exactly as it does inside Working hours
+
+# --- End-of-day stop (SPEC-005) ---
+
+  Scenario: A Work Block that crosses 17:00 finishes, then the timer stops
+    Given a 50 minute Work Block started at 16:30 local time
+    When 17:00 passes
+    Then the Work Block keeps running
+    When the Work Block expires at 17:20
+    Then no Break starts
+    And the timer is idle
+    And a notification says the timer stopped for the day
+
+  Scenario: A Break that crosses 17:00 finishes, then the timer stops
+    Given a Break running from 16:55 to 17:05
+    When the Break finishes
+    Then the timer is idle instead of waiting for Continue
+    And the overlay is hidden
+    And a notification says the timer stopped for the day
+
+  Scenario: A Work Block ending exactly at 17:00 stops the day
+    Given a 50 minute Work Block started at 16:10 local time
+    When the Work Block expires at 17:00
+    Then no Break starts and the timer is idle
+
+  Scenario: A phase that ends before 17:00 behaves as usual
+    Given a Break running from 15:50 to 16:00
+    When the Break finishes
+    Then the finished-break wait begins with Continue enabled
+
+  Scenario: A block started by hand after 17:00 runs normally
+    Given I start a Work Block by hand at 18:00 local time
+    When it expires
+    Then a Break starts
+    And when the Break finishes the finished-break wait begins
+
+  Scenario: A sleep across 17:00 settles on idle
+    Given a 50 minute Work Block started at 16:00 local time
+    And the session sleeps until 20:00
+    When the machine wakes
+    Then the Work Block's Break ran until 17:00 and the timer is idle
+    And the overlay is hidden
+
+  Scenario: Delaying a Break past 17:00 still stops at the end of the delay
+    Given a Break running from 16:55 to 17:05
+    When I Delay Break at 17:02
+    Then work resumes, and when it expires no Break starts and the timer is idle
+
+  Scenario: A restored phase with no recorded start keeps the old behavior
+    Given a snapshot saved before the end-of-day rule existed
+    When its Work Block expires after 17:00
+    Then a Break starts as usual
+
+  Scenario: A Paused Work Block resumed after 17:00 runs normally
+    Given a Work Block started at 16:30 and paused by a Screen lock at 16:40
+    When the session unlocks at 18:00
+    Then the block resumes as a fresh phase and its Break starts at its end
+
+  Scenario: Ending the day restarts the Cycle
+    Given the Cycle has counted Breaks earlier in the day
+    When the end-of-day stop sends the timer to idle
+    Then the next day's first Break is the first of a fresh Cycle

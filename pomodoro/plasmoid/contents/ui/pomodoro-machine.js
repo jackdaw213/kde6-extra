@@ -22,6 +22,10 @@ var AUTO_START_MINUTES_DEFAULT = 5; // Presence window when the host supplies ga
 var WORKING_HOURS_START_MIN = 9 * 60;  // 540 — 9:00 local, inclusive
 var WORKING_HOURS_END_MIN = 17 * 60;   // 1020 — 17:00 local, exclusive
 
+// End-of-day stop (SPEC-005): a phase that crosses the local 17:00 instant
+// (WORKING_HOURS_END_MIN) is the day's last — when it ends the machine goes to
+// idle instead of starting the next phase.
+
 // Canonical Built-in presets — always occupy slots 0-2 of the six-slot preset
 // storage (SPEC-002); a lost or garbled slot is re-seeded from here.
 var BUILTIN_SLOTS = [
@@ -140,6 +144,9 @@ function initialState() {
         completedBlocks: 0,   // counts Work Blocks whose break actually started
         cycleLength: CYCLE_LENGTH_DEFAULT,
         pendingBreak: false,  // true while working through a delayed break
+        // Epoch ms the current Work/Break phase began (SPEC-005); 0 = unknown
+        // (idle/wait/disabled, or a legacy snapshot) — the end-of-day rule is off.
+        phaseStartedAt: 0,
         continueEnabled: false,
         largeBreak: false,
         // Desk Reminder (SPEC-002): independent auxiliary countdown. Host-supplied
@@ -199,6 +206,10 @@ function handle(state, intent, now) {
         // work the user still owes. Resume it first (unlock), then end it.
         if (state.phase !== "work" || state.paused === true)
             return state;
+        // A block that already crossed 17:00 ends the day when the user ends
+        // it, exactly as if it had expired (SPEC-005).
+        if (crossedEndOfDay(state, now))
+            return endOfDayFromWork(state);
         return enterBreak(state, now);
     case "deskAck":
         // "Done — I switched": dismiss the Desk Overlay and start a fresh posture
@@ -366,6 +377,9 @@ function screenUnlocked(state, now) {
             ? st.deskPausedRemainingMs
             : saneMinutes(st.deskMinutes, DESK_MINUTES_DEFAULT) * MIN;
         st.paused = false;
+        // The resumed block is a fresh phase for the end-of-day rule (SPEC-005):
+        // only what runs from the resume instant can cross 17:00.
+        st.phaseStartedAt = now;
         st.deadline = now + Math.max(0, st.pausedRemainingMs);
         // A restored due prompt stays due; otherwise the desk countdown resumes
         // from its frozen time (or a full interval when none was frozen).
@@ -390,12 +404,16 @@ function tick(state, now) {
         // step the desk countdown behind the lock screen (SPEC-003).
         if (st.phase === "work" && st.paused === true) break;
         if (st.phase === "work" && now >= st.deadline) {
-            st = enterBreak(st, st.deadline); // anchored at the expiry instant
+            // End-of-day stop (SPEC-005): the block that crossed 17:00 ends the
+            // day — no Break starts, the machine goes idle.
+            st = crossedEndOfDay(st, st.deadline)
+                ? endOfDayFromWork(st)
+                : enterBreak(st, st.deadline); // anchored at the expiry instant
             acc = acc.concat(st.effects);
             continue;
         }
         if (st.phase === "break" && now >= st.deadline) {
-            st = enterWait(st);
+            st = crossedEndOfDay(st, st.deadline) ? endOfDayFromBreak(st) : enterWait(st);
             acc = acc.concat(st.effects);
             continue;
         }
@@ -442,9 +460,75 @@ function deskStep(state, now) {
     return state;
 }
 
+// First local 17:00 (WORKING_HOURS_END_MIN) strictly after the epoch-ms instant.
+function nextEndOfDay(after) {
+    var d = new Date(after);
+    var h = Math.floor(WORKING_HOURS_END_MIN / 60);
+    var m = WORKING_HOURS_END_MIN % 60;
+    var e = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m, 0, 0).getTime();
+    if (e <= after)
+        e = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, h, m, 0, 0).getTime();
+    return e;
+}
+
+// A genuine phase never outlasts this; a start further back is corrupt state.
+var PHASE_START_MAX_AGE_MS = 48 * 60 * MIN;
+
+// True when the current phase began before a local 17:00 that is at or before
+// the instant `at` (its expiry, or "now" for a manual end). Only a phase that
+// CROSSES 17:00 qualifies: a phase begun after 17:00 reaches the next day's
+// 17:00 only if it runs past it. A start that is not a finite positive number,
+// lies after `at`, or is more than 48 h before it is unknown/corrupt → false.
+function crossedEndOfDay(state, at) {
+    var since = state.phaseStartedAt;
+    if (typeof since !== "number" || !isFinite(since) || since <= 0)
+        return false;
+    if (since > at || at - since > PHASE_START_MAX_AGE_MS)
+        return false;
+    return nextEndOfDay(since) <= at;
+}
+
+// Common idle landing of the end-of-day stop: nothing timing, nothing pending,
+// no desk countdown or prompt, no pause. The Cycle restarts (completedBlocks 0)
+// so the next day begins with a fresh cycle.
+function endOfDay(state, effects) {
+    var st = Object.assign({}, state);
+    st.phase = "idle";
+    st.deadline = 0;
+    st.phaseStartedAt = 0;
+    st.completedBlocks = 0;
+    st.pendingBreak = false;
+    st.continueEnabled = false;
+    st.largeBreak = false;
+    st.deskDeadline = 0;
+    st.deskDue = false;
+    st.paused = false;
+    st.pausedRemainingMs = 0;
+    st.deskPausedRemainingMs = 0;
+    st.effects = effects;
+    return decorate(st);
+}
+
+// The Work Block that crossed 17:00 ended: no Break starts. A due Desk Overlay is dismissed; the chime marks the block's end.
+function endOfDayFromWork(state) {
+    var effects = [];
+    if (state.deskDue === true)
+        effects.push({ type: "hideOverlay" });
+    effects.push({ type: "chime" });
+    effects.push({ type: "notifyEndOfDay" });
+    return endOfDay(state, effects);
+}
+
+// The Break that crossed 17:00 finished: skip the wait (and its Continue
+// button) and take the overlay down.
+function endOfDayFromBreak(state) {
+    return endOfDay(state, [{ type: "hideOverlay" }, { type: "notifyEndOfDay" }]);
+}
+
 function enterWait(state) {
     var st = Object.assign({}, state);
     st.phase = "wait";
+    st.phaseStartedAt = 0;
     st.deadline = 0;
     st.continueEnabled = true;
     st.paused = false;
@@ -469,6 +553,7 @@ function disable(state) {
     st.pendingBreak = false;
     st.continueEnabled = false;
     st.largeBreak = false;
+    st.phaseStartedAt = 0;
     st.deskDeadline = 0;
     st.deskDue = false;
     st.paused = false;
@@ -491,6 +576,9 @@ function delayWork(state, now, extensionMs) {
     if (st.paused === true)
         st.pausedRemainingMs = Math.max(0, st.pausedRemainingMs) + extensionMs;
     st.pendingBreak = true;
+    // A phase already past 17:00 keeps its start, so the delayed work still
+    // counts as having crossed the day's end (SPEC-005); otherwise it starts now.
+    st.phaseStartedAt = crossedEndOfDay(state, now) ? state.phaseStartedAt : now;
     st.completedBlocks = state.phase === "break"
         ? state.completedBlocks - 1   // the break never happened
         : state.completedBlocks;
@@ -517,6 +605,7 @@ function enterBreak(state, atInstant) {
     var st = Object.assign({}, state);
     st.phase = "break";
     st.deadline = atInstant + breakMin * MIN;
+    st.phaseStartedAt = atInstant;
     st.completedBlocks = breakNo;
     st.largeBreak = isLarge;
     st.continueEnabled = false;
@@ -536,6 +625,7 @@ function enterWork(state, preset, now, effects) {
     st.phase = "work";
     st.preset = normalizePreset(preset); // store sane values for later breaks/continues
     st.deadline = now + st.preset.workMin * MIN;
+    st.phaseStartedAt = now;
     st.pendingBreak = false;
     st.largeBreak = false;
     st.continueEnabled = false;

@@ -6,15 +6,18 @@ import "../plasmoid/contents/ui/pomodoro-machine.js" as Machine
 TestCase {
     name: "PomodoroMachine"
 
-    // Fixed wall-clock anchor: Thu Jan 1 2026 00:00:00 UTC, in epoch ms.
-    readonly property real t0: 1767225600000
+    // Fixed wall-clock anchor: Thu Jan 1 2026 06:00 LOCAL time, in epoch ms.
+    // Local (not UTC) so the end-of-day rule (SPEC-005, 17:00 local) never
+    // fires inside the legacy tests, whatever the host timezone: they span at
+    // most a few hours, ending well before 17:00.
+    readonly property real t0: new Date(2026, 0, 1, 6, 0, 0, 0).getTime()
     readonly property int min: 60000
 
     // Local wall-clock anchors (SPEC-004): instants are built with atLocal()
     // from a fixed day anchor, so tests pin "9:00 local time" itself and stay
     // timezone-independent. dayAnchor is the t0 day; satAnchor must be a
     // Saturday (asserted in the test, not trusted).
-    readonly property date dayAnchor: new Date(1767225600000)
+    readonly property date dayAnchor: new Date(2026, 0, 1)
     readonly property date satAnchor: new Date(2026, 0, 3)
 
     // Epoch ms of hour:minute local wall-clock time on the anchor's day.
@@ -1379,5 +1382,250 @@ TestCase {
                                 atLocal(dayAnchor, 6, 0));
         compare(st.phase, "work");
         compare(st.deadline, atLocal(dayAnchor, 6, 0) + 50 * min);
+    }
+
+    // --- SPEC-005: end-of-day stop at 17:00 local ---
+
+    function localAt(h, m, sec) {
+        var d = new Date(dayAnchor);
+        d.setHours(h, m, sec || 0, 0);
+        return d.getTime();
+    }
+
+    function startedAt(h, m, preset) {
+        return Machine.handle(freshState(),
+                              { type: "startPreset", preset: preset || defaultPreset() },
+                              localAt(h, m));
+    }
+
+    function tickAt(st, h, m, sec) {
+        return Machine.handle(st, { type: "tick" }, localAt(h, m, sec));
+    }
+
+    function effectTypes(st) {
+        return st.effects.map(function (e) { return e.type; });
+    }
+
+    function assertIdleClean(st) {
+        compare(st.phase, "idle");
+        compare(st.deadline, 0);
+        compare(st.phaseStartedAt, 0);
+        compare(st.pendingBreak, false);
+        compare(st.continueEnabled, false);
+        compare(st.deskDeadline, 0);
+        compare(st.deskDue, false);
+        compare(st.paused, false);
+        compare(st.pausedRemainingMs, 0);
+    }
+
+    function test_eod_startRecordsPhaseStart() {
+        compare(startedAt(10, 0).phaseStartedAt, localAt(10, 0));
+        compare(freshState().phaseStartedAt, 0);
+    }
+
+    function test_eod_workCrossing1700_endsIdleWithoutBreak() {
+        var st = startedAt(16, 30); // ends 17:20
+        st = tickAt(st, 17, 10);
+        compare(st.phase, "work", "still running past 17:00: finish the block");
+        st = tickAt(st, 17, 20);
+        assertIdleClean(st);
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+        compare(st.completedBlocks, 0, "the day's end restarts the Cycle");
+    }
+
+    function test_eod_workEndingExactly1700_stops() {
+        // 17:00 is exclusive: a block ending at 17:00 sharp crossed it.
+        var st = tickAt(startedAt(16, 10), 17, 0);
+        compare(st.phase, "idle");
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+    }
+
+    function test_eod_workEndingJustBefore1700_startsBreak_thenBreakStops() {
+        // Starts 16:09:59.999, ends 16:59:59.999 — before 17:00: a Break starts,
+        // and that Break (running when 17:00 passes) is the day's last phase.
+        var st = Machine.handle(freshState(), { type: "startPreset", preset: defaultPreset() },
+                                localAt(16, 9, 59) + 999);
+        st = Machine.handle(st, { type: "tick" }, localAt(16, 59, 59) + 999);
+        compare(st.phase, "break");
+        compare(st.completedBlocks, 1);
+        st = tickAt(st, 17, 10);
+        compare(st.phase, "idle");
+    }
+
+    function test_eod_breakCrossing1700_endsIdleAndHidesOverlay() {
+        var st = tickAt(startedAt(16, 5), 16, 55); // work ends 16:55, break to 17:05
+        compare(st.phase, "break");
+        st = tickAt(st, 17, 4, 59);
+        compare(st.phase, "break", "the Break runs past 17:00 normally");
+        st = tickAt(st, 17, 5);
+        assertIdleClean(st);
+        compare(effectTypes(st), ["hideOverlay", "notifyEndOfDay"]);
+        compare(st.completedBlocks, 0, "the day's end restarts the Cycle");
+    }
+
+    function test_eod_breakEndingBefore1700_goesToWaitAsUsual() {
+        var st = tickAt(startedAt(15, 0), 15, 50); // break to 16:00
+        st = tickAt(st, 16, 0);
+        compare(st.phase, "wait");
+        compare(st.continueEnabled, true);
+        compare(effectTypes(st), []);
+    }
+
+    function test_eod_blockStartedManuallyAfter1700_runsNormally() {
+        var st = startedAt(18, 0);
+        st = tickAt(st, 18, 50);
+        compare(st.phase, "break");
+        compare(st.completedBlocks, 1);
+        st = tickAt(st, 19, 0);
+        compare(st.phase, "wait");
+        compare(st.continueEnabled, true);
+        st = Machine.handle(st, { type: "continue" }, localAt(19, 5));
+        compare(st.phase, "work");
+        compare(st.phaseStartedAt, localAt(19, 5));
+    }
+
+    function test_eod_blockStartedAfter1700_stopsAtNextDays1700() {
+        // Crossing is judged from the start instant, across midnight too.
+        var st = startedAt(18, 0, { label: "x", workMin: 1400, breakMin: 10 }); // ends 17:20 next day
+        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        compare(Machine.handle(st, { type: "tick" }, atLocal(nextDay, 16, 59)).phase, "work");
+        st = Machine.handle(st, { type: "tick" }, atLocal(nextDay, 17, 20));
+        compare(st.phase, "idle");
+        var shorter = startedAt(18, 0, { label: "y", workMin: 1000, breakMin: 10 }); // ends 10:40 next day
+        compare(Machine.handle(shorter, { type: "tick" }, atLocal(nextDay, 10, 40)).phase, "break");
+    }
+
+    function test_eod_sleepCascade_workExpired1650_breakCrosses_idle() {
+        var st = startedAt(16, 0); // work ends 16:50, break to 17:00
+        st = tickAt(st, 20, 0);    // woke up at 20:00
+        assertIdleClean(st);
+        compare(effectTypes(st).slice(-2), ["hideOverlay", "notifyEndOfDay"]);
+        compare(st.completedBlocks, 0);
+    }
+
+    function test_eod_sleepCascade_workCrossed_goesStraightToIdle() {
+        var st = tickAt(startedAt(16, 30), 23, 0);
+        assertIdleClean(st);
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+    }
+
+    function test_eod_sleepCascade_noCrossing_isUnchanged() {
+        var st = tickAt(startedAt(8, 0), 12, 0); // break 08:50-09:00, waiting since
+        compare(st.phase, "wait");
+        compare(st.continueEnabled, true);
+    }
+
+    function test_eod_legacyStateWithoutPhaseStart_behavesAsBefore() {
+        var legacy = Object.assign({}, startedAt(16, 30), { phaseStartedAt: 0 });
+        var st = tickAt(legacy, 17, 20);
+        compare(st.phase, "break");
+        st = tickAt(st, 17, 30);
+        compare(st.phase, "wait");
+    }
+
+    function test_eod_delayedWorkCrossing_stopsAtItsEnd() {
+        var st = startedAt(16, 0, { label: "25/5", workMin: 25, breakMin: 5 });
+        st = Machine.handle(st, { type: "startBreakNow" }, localAt(16, 52)); // break to 16:57
+        st = Machine.handle(st, { type: "delayBreak" }, localAt(16, 55));     // work to 17:00
+        compare(st.phase, "work");
+        compare(st.phaseStartedAt, localAt(16, 55));
+        st = tickAt(st, 17, 0);
+        compare(st.phase, "idle");
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+    }
+
+    function test_eod_delayAfterCrossedBreak_keepsTheCrossing() {
+        var st = tickAt(startedAt(16, 5), 16, 55);   // break to 17:05
+        st = Machine.handle(st, { type: "delayBreak" }, localAt(17, 2)); // work to 17:07
+        compare(st.phaseStartedAt, localAt(16, 55), "the crossed phase's start is kept");
+        st = Machine.handle(st, { type: "delayBreak" }, localAt(17, 6)); // extend again, 17:11
+        st = tickAt(st, 17, 11);
+        compare(st.phase, "idle");
+    }
+
+    function test_eod_delayedWorkBeforeHours_breaksNormally() {
+        var st = tickAt(startedAt(10, 0), 10, 50);
+        st = Machine.handle(st, { type: "delayBreak" }, localAt(10, 52));
+        st = tickAt(st, 10, 57);
+        compare(st.phase, "break");
+    }
+
+    function test_eod_startBreakNow_afterCrossing_endsTheDay() {
+        var st = startedAt(16, 30);
+        var early = Machine.handle(st, { type: "startBreakNow" }, localAt(16, 40));
+        compare(early.phase, "break", "before 17:00 it is an ordinary early break");
+        var late = Machine.handle(st, { type: "startBreakNow" }, localAt(17, 10));
+        assertIdleClean(late);
+        compare(effectTypes(late), ["chime", "notifyEndOfDay"]);
+    }
+
+    function test_eod_pausedBlock_resumedBefore1700_endingPast1700_stops() {
+        var st = startedAt(16, 30);                                          // 50 min
+        st = Machine.handle(st, { type: "screenLocked" }, localAt(16, 40));  // 40 min left
+        st = tickAt(st, 16, 45);
+        compare(st.phase, "work", "a paused block never expires");
+        st = Machine.handle(st, { type: "screenUnlocked" }, localAt(16, 50)); // ends 17:30
+        st = tickAt(st, 17, 30);
+        compare(st.phase, "idle");
+    }
+
+    function test_eod_pausedBlock_resumedAfter1700_runsNormally() {
+        var st = startedAt(16, 30);
+        st = Machine.handle(st, { type: "screenLocked" }, localAt(16, 40));
+        st = Machine.handle(st, { type: "screenUnlocked" }, localAt(18, 0)); // ends 18:40
+        compare(st.phaseStartedAt, localAt(18, 0));
+        st = tickAt(st, 18, 40);
+        compare(st.phase, "break");
+    }
+
+    function test_eod_pausedBlock_resumedNextMorning_runsNormally() {
+        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        var st = startedAt(10, 0);
+        st = Machine.handle(st, { type: "screenLocked" }, localAt(10, 10));
+        st = Machine.handle(st, { type: "screenUnlocked" }, atLocal(nextDay, 9, 0)); // 40 min left
+        st = Machine.handle(st, { type: "tick" }, atLocal(nextDay, 9, 40));
+        compare(st.phase, "break");
+    }
+
+    function test_eod_garbagePhaseStart_isIgnored() {
+        // Not a finite positive number, after the deadline, or > 48 h old:
+        // unknown → the rule is off and a block ending past 17:00 gets its Break.
+        var base = startedAt(16, 30); // ends 17:20
+        var bad = [1, "abc", NaN, -5, null, undefined, "1767225600000",
+                   Infinity, localAt(18, 0), localAt(16, 30) - 49 * 3600 * 1000];
+        var st = null;
+        for (let i = 0; i < bad.length; i++) {
+            st = Object.assign({}, base, { phaseStartedAt: bad[i] });
+            st = tickAt(st, 17, 20);
+            compare(st.phase, "break", "phaseStartedAt " + String(bad[i]));
+        }
+        // 47 h old is still trusted: a plausible (if long) phase.
+        var ok = Object.assign({}, base, { phaseStartedAt: localAt(16, 30) - 47 * 3600 * 1000 });
+        compare(tickAt(ok, 17, 20).phase, "idle");
+    }
+
+    function test_eod_dueDeskPromptIsDismissedAtWorkEnd() {
+        var st = startedAt(16, 30);
+        st.deskEnabled = true;
+        st.deskDue = true;
+        st = tickAt(st, 17, 20);
+        compare(st.phase, "idle");
+        compare(st.deskDue, false);
+        compare(effectTypes(st), ["hideOverlay", "chime", "notifyEndOfDay"]);
+    }
+
+    function test_eod_afterStop_manualStartWorksNormally() {
+        var st = tickAt(startedAt(16, 30), 17, 20);
+        st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, localAt(17, 30));
+        compare(st.phase, "work");
+        st = tickAt(st, 18, 20);
+        compare(st.phase, "break");
+    }
+
+    function test_eod_disableClearsPhaseStart() {
+        var st = Machine.handle(startedAt(16, 30), { type: "disable" }, localAt(16, 40));
+        compare(st.phaseStartedAt, 0);
+        st = Machine.handle(st, { type: "enable" }, localAt(16, 50));
+        compare(st.phaseStartedAt, localAt(16, 50));
     }
 }
