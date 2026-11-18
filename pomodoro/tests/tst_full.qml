@@ -49,10 +49,6 @@ TestCase {
         property string remainingText: ""
         property bool pendingBreak: false
         property bool paused: false
-        // Delay rule (SPEC-006): derived by the machine, mocked here.
-        property bool canDelay: true
-        property bool delayLimited: false
-        property int delaysLeft: -1
         property bool popupClosed: false
         property var startedPreset: null
         function closePopup() { suite.mockCtrl.popupClosed = true; }
@@ -95,9 +91,6 @@ TestCase {
         mockCtrl.startedPreset = null;
         mockCtrl.phase = "idle";
         mockCtrl.pendingBreak = false;
-        mockCtrl.canDelay = true;
-        mockCtrl.delayLimited = false;
-        mockCtrl.delaysLeft = -1;
         // One shared host Window for the whole suite (theme/svg loading per
         // window is the expensive part; cards themselves are destroyed per test).
         if (!suite.hostWindow)
@@ -1187,58 +1180,6 @@ TestCase {
         wait(30);
         verify(sbn.enabled === true, "Start break now returns when the block resumes");
         verify(db.enabled === true, "Delay returns when the block resumes with a pending break");
-        f.destroy();
-    }
-
-    // --- SPEC-006: Large Break delay cap in the popup ---
-
-    function test_delay_largeBreakLimit_countAndDisable() {
-        let f = makeFull(seedJson, 0);
-        mockCtrl.phase = "work";
-        mockCtrl.pendingBreak = true;
-        let db = findChild(f, "delayBreakButton");
-        verify(db !== null);
-        wait(30);
-        compare(db.enabled, true);
-        compare(db.text, "Delay 5 min", "an uncapped break keeps the plain label");
-
-        mockCtrl.delayLimited = true;
-        mockCtrl.delaysLeft = 2;
-        wait(30);
-        compare(db.enabled, true);
-        verify(db.text.indexOf("2") >= 0, "the remaining count shows: " + db.text);
-
-        // Limit spent: machine says canDelay false → disabled but still shown.
-        mockCtrl.canDelay = false;
-        mockCtrl.delaysLeft = 0;
-        wait(30);
-        compare(db.enabled, false);
-        compare(db.opacity, 1, "stays visible (disabled, not hidden)");
-        verify(db.QQC2.ToolTip.text.length > 0, "a hint explains why it is disabled");
-
-        mockCtrl.canDelay = true;
-        mockCtrl.delayLimited = false;
-        mockCtrl.delaysLeft = -1;
-        mockCtrl.pendingBreak = false;
-        mockCtrl.phase = "idle";
-        f.destroy();
-    }
-
-    function test_delay_limitedButton_keepsNaturalWidthInRow() {
-        let f = makeFull(seedJson, 0);
-        mockCtrl.phase = "work";
-        mockCtrl.pendingBreak = true;
-        mockCtrl.delayLimited = true;
-        mockCtrl.delaysLeft = 3;
-        wait(30);
-        let db = findChild(f, "delayBreakButton");
-        let strip = findChild(f, "actionStrip");
-        verify(db.mapToItem(strip, db.width, 0).x <= strip.width + 0.5,
-               "the labeled Delay must still fit inside the action strip");
-        mockCtrl.delayLimited = false;
-        mockCtrl.delaysLeft = -1;
-        mockCtrl.pendingBreak = false;
-        mockCtrl.phase = "idle";
         f.destroy();
     }
 

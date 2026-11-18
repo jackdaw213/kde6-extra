@@ -105,7 +105,7 @@ Feature extension: Presence-driven auto-start and lock-paused Work Blocks
   Scenario: The lock source is unavailable
     Given the lock state cannot be read
     Then auto-start and Work Block pause are off
-    And manual start, continue, delay, disable, and enable still work
+    And manual start, continue, skip, delay, disable, and enable still work
 
   Scenario: Auto-start minutes stay in range
     Given the user edits the auto-start delay

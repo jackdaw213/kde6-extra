@@ -13,11 +13,8 @@
  *  - "Rest time" + remaining break mm:ss (wall-clock deadline, restart-surviving)
  *  - Continue disabled AND grayed for the whole break; enables exactly when the
  *    machine flips to "wait" (wall-clock, so it self-enables after a restart too)
- *  - No Skip (SPEC-006): a break can only be delayed or waited out
- *  - "Delay break 5 minutes" while the break is due (phase "break"). A Large
- *    Break allows 3 delays: the remaining count shows on the button, which is
- *    disabled (grayed) with a hint once none are left. Both facts come from the
- *    machine (ctrl.canDelay / delayLimited / delaysLeft), never recomputed here.
+ *  - Skip with a two-click confirmation ("Really skip this break?")
+ *  - "Delay break 5 minutes" while the break is due (phase "break")
  *  - Desk mode: reversal message + a single "Done — I switched" button that
  *    dispatches deskAck (dismiss + fresh countdown)
  */
@@ -71,10 +68,25 @@ QW.Window {
     // checked, the desk prompt can never cover break content).
     readonly property bool deskMode: ctrl.deskDue === true && !overlay.resting
 
+    // Skip guard: first click arms, second click (Yes) confirms.
+    property bool skipArmed: false
+    function disarm() {
+        skipArmed = false;
+    }
+
     onVisibleChanged: {
         if (visible && !overlay.layerSurfaceDefined)
             console.warn("pomodoro: overlay visible without a loaded layer-shell module — " +
                          "falling back to a plain window; it may be covered by fullscreen apps");
+        if (!visible)
+            overlay.disarm();
+    }
+
+    Timer {
+        // disarm the skip confirmation if left unanswered
+        interval: 8000
+        running: overlay.visible && overlay.skipArmed
+        onTriggered: overlay.disarm()
     }
 
     Rectangle {
@@ -123,29 +135,43 @@ QW.Window {
                 onClicked: overlay.ctrl.continueBreak()
             }
 
-            QQC2.Button {
-                id: delayButton
-                objectName: "delayBreakButton"
+            RowLayout {
                 Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: Kirigami.Units.gridUnit * 14
+                spacing: Kirigami.Units.smallSpacing
                 visible: overlay.breakDue
-                enabled: overlay.ctrl.canDelay
-                opacity: enabled ? 1.0 : 0.45          // visibly grayed once the limit is spent
-                text: overlay.ctrl.delayLimited && overlay.ctrl.canDelay
-                      // qmllint disable unqualified
-                      ? i18n("Delay break 5 minutes (%1 left)", overlay.ctrl.delaysLeft)
-                      : i18n("Delay break 5 minutes")
-                      // qmllint enable unqualified
-                onClicked: overlay.ctrl.delayBreak()
+
+                QQC2.Button {
+                    visible: !overlay.skipArmed
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+                    text: i18n("Skip break") // qmllint disable unqualified
+                    onClicked: overlay.skipArmed = true
+                }
+
+                QQC2.Label {
+                    visible: overlay.skipArmed
+                    color: "white"
+                    text: i18n("Really skip work?") // qmllint disable unqualified
+                }
+                QQC2.Button {
+                    visible: overlay.skipArmed
+                    text: i18n("Yes, skip") // qmllint disable unqualified
+                    onClicked: overlay.ctrl.skipBreakConfirmed()
+                }
+                QQC2.Button {
+                    visible: overlay.skipArmed
+                    text: i18n("No") // qmllint disable unqualified
+                    onClicked: overlay.disarm()
+                }
             }
 
-            QQC2.Label {
-                objectName: "delayLimitHint"
+            QQC2.Button {
                 Layout.alignment: Qt.AlignHCenter
-                visible: overlay.breakDue && overlay.ctrl.delayLimited && !overlay.ctrl.canDelay
-                color: "#c9d1d9"
-                font.pointSize: 14
-                text: i18n("This large break can no longer be delayed.") // qmllint disable unqualified
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+                visible: overlay.breakDue
+                // qmllint disable unqualified
+                text: i18n("Delay break 5 minutes")
+                // qmllint enable unqualified
+                onClicked: overlay.ctrl.delayBreak()
             }
         }
 

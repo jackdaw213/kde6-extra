@@ -641,23 +641,12 @@ Item {
                                 objectName: "delayBreakButton"
                                 visible: true
                                 opacity: full.working && full.ctrl.pendingBreak ? 1 : 0
-                                // canDelay is the machine's answer (SPEC-006: a Large
-                                // Break allows 3 delays); the button stays visible but
-                                // disabled once they are spent.
-                                enabled: full.working && full.ctrl.pendingBreak
-                                         && full.ctrl.canDelay === true && full.ctrl.paused !== true
+                                enabled: full.working && full.ctrl.pendingBreak && full.ctrl.paused !== true
                                 icon.name: "clock"
                                 // Shortened per operator: the full "Delay break 5
                                 // minutes" text would overflow the natural-width row.
                                 // qmllint disable unqualified
-                                text: full.ctrl.delayLimited === true && full.ctrl.canDelay === true
-                                      ? i18n("Delay 5 min (%1 left)", full.ctrl.delaysLeft)
-                                      : i18n("Delay 5 min")
-                                QQC2.ToolTip.visible: hovered && full.ctrl.delayLimited === true
-                                QQC2.ToolTip.text: full.ctrl.canDelay === true
-                                                   ? i18n("A large break can only be delayed a limited number of times.")
-                                                   : i18n("This large break can no longer be delayed.")
-                                QQC2.ToolTip.delay: Kirigami.Units.longDuration
+                                text: i18n("Delay 5 min")
                                 // qmllint enable unqualified
                                 onClicked: full.ctrl.delayBreak()
                             }

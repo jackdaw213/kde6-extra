@@ -80,12 +80,6 @@ TestCase {
         return Machine.handle(start50x10(), { type: "tick" }, t0 + 50 * min + 1);
     }
 
-    // The 4th block's break (cycle 4): a Large Break, 50/10 → 30 min, at t0+80.
-    function largeBreakState() {
-        var st = Object.assign(start50x10(), { completedBlocks: 3 });
-        return Machine.handle(st, { type: "tick" }, t0 + 50 * min + 1);
-    }
-
     function test_continueDisabled_duringBreak() {
         compare(startBreak().continueEnabled, false);
     }
@@ -104,7 +98,7 @@ TestCase {
         compare(st.continueEnabled, true);
     }
 
-    // --- Slice 4: returning to work (Continue; Skip no longer exists, SPEC-006) ---
+    // --- Slice 4: returning to work (Continue / Skip) ---
 
     function test_continueInWait_startsFreshWorkOfSamePreset() {
         var wait = Machine.handle(startBreak(), { type: "tick" }, t0 + 60 * min + 1);
@@ -115,21 +109,12 @@ TestCase {
         compare(st.effects.map(function (e) { return e.type; }), ["hideOverlay"]);
     }
 
-    function test_skipBreakConfirmed_isRefusedInEveryPhase() {
-        // SPEC-006: Skip no longer exists. The intent is a no-op everywhere.
-        var work = start50x10();
-        var brk = startBreak();
-        var wait = Machine.handle(brk, { type: "tick" }, t0 + 61 * min);
-        var dis = Machine.handle(start50x10(), { type: "disable" }, t0 + 10 * min);
-        var states = [freshState(), work, brk, wait, dis];
-        for (let i = 0; i < states.length; i++) {
-            let st = Machine.handle(states[i], { type: "skipBreakConfirmed" }, t0 + 52 * min);
-            verify(st === states[i], "skipBreakConfirmed must return the state unchanged in "
-                   + states[i].phase);
-        }
-        // Large break too.
-        var large = largeBreakState();
-        verify(Machine.handle(large, { type: "skipBreakConfirmed" }, t0 + 52 * min) === large);
+    function test_skipConfirmedDuringBreak_startsFreshWorkImmediately() {
+        var st = Machine.handle(startBreak(), { type: "skipBreakConfirmed" }, t0 + 52 * min);
+        compare(st.phase, "work");
+        compare(st.deadline, t0 + 102 * min);
+        compare(st.completedBlocks, 1);         // counted at break start; skip changes nothing
+        compare(st.effects.map(function (e) { return e.type; }), ["hideOverlay"]);
     }
 
     function test_continueIgnored_whileButtonDisabled() {
@@ -168,53 +153,47 @@ TestCase {
 
     // --- Slice 6: large break cadence ---
 
-    // Drive one full work→break→wait→continue cycle; returns the state with the
-    // next work block running (its deadline is a fresh work length from the continue).
-    function workBreakDone(st) {
-        st = Machine.handle(st, { type: "tick" }, st.deadline + 1);
+    // Drive one full work→break→skip cycle; returns the state with the next work block running.
+    function workBreakSkip(st, workDeadlineMs) {
+        st = Machine.handle(st, { type: "tick" }, workDeadlineMs + 1);
         if (st.phase !== "break")
             return st;
-        var breakEnd = st.deadline;
-        st = Machine.handle(st, { type: "tick" }, breakEnd);
-        return Machine.handle(st, { type: "continue" }, breakEnd);
+        return Machine.handle(st, { type: "skipBreakConfirmed" }, workDeadlineMs + 2 * min);
     }
 
     function test_fourthBreak_isLarge_derivedFromRule() {
         var st = start50x10();
-        // Three normal (50/10) blocks, each break run to its end.
-        st = workBreakDone(st);
-        st = workBreakDone(st);
-        st = workBreakDone(st);
-        compare(st.completedBlocks, 3);
-        // 4th block: continues at t0+180, expires t0+230 → LARGE break (10 → 30 by rule).
-        compare(st.deadline, t0 + 230 * min);
-        st = Machine.handle(st, { type: "tick" }, t0 + 230 * min);
+        // Three normal (50-min work) blocks, each break skipped.
+        st = workBreakSkip(st, t0 + 50 * min);
+        st = workBreakSkip(st, t0 + 102 * min);
+        st = workBreakSkip(st, t0 + 154 * min);
+        // 4th block expires at t0+206m → LARGE break: breakMin 10 → 30 by rule.
+        st = Machine.handle(st, { type: "tick" }, t0 + 206 * min);
         compare(st.phase, "break");
         compare(st.largeBreak, true);
-        compare(st.deadline, t0 + 260 * min);   // expiry + 30 min
+        compare(st.deadline, t0 + 236 * min);   // expiry + 30 min
         compare(st.completedBlocks, 4);
     }
 
     function test_fourthBreak_largeOverriddenByPresetValue() {
         var preset = { label: "25/5+12", workMin: 25, breakMin: 5, largeBreakMin: 12 };
         var st = Machine.handle(freshState(), { type: "startPreset", preset: preset }, t0);
-        st = workBreakDone(st);
-        st = workBreakDone(st);
-        st = workBreakDone(st);
-        compare(st.deadline, t0 + 115 * min);
-        st = Machine.handle(st, { type: "tick" }, t0 + 115 * min);
+        st = workBreakSkip(st, t0 + 25 * min);
+        st = workBreakSkip(st, t0 + 52 * min);
+        st = workBreakSkip(st, t0 + 79 * min);
+        st = Machine.handle(st, { type: "tick" }, t0 + 106 * min);
         compare(st.phase, "break");
         compare(st.largeBreak, true);
-        compare(st.deadline, t0 + 127 * min);   // expiry + explicit 12 min
+        compare(st.deadline, t0 + 118 * min);   // expiry + explicit 12 min
     }
 
-    function test_cadenceHoldsAcrossCompletedBreaks() {
+    function test_skippedBreaksKeepCadenceHonest() {
         var st = start50x10();
-        st = workBreakDone(st);
-        st = workBreakDone(st);
-        st = workBreakDone(st);
+        st = workBreakSkip(st, t0 + 50 * min);          // block 1, break skipped
+        st = workBreakSkip(st, t0 + 102 * min);         // block 2
+        st = workBreakSkip(st, t0 + 154 * min);         // block 3
         compare(st.completedBlocks, 3);
-        st = Machine.handle(st, { type: "tick" }, st.deadline);  // block 4 → large
+        st = Machine.handle(st, { type: "tick" }, t0 + 206 * min);  // block 4 → large
         compare(st.largeBreak, true);
     }
 
@@ -279,7 +258,7 @@ TestCase {
     function test_startPreset_refusedWhileTiming() {
         var brk = startBreak();
         var st = Machine.handle(brk, { type: "startPreset", preset: defaultPreset() }, t0 + 52 * min);
-        compare(st.phase, "break");          // use Continue during a break, not presets
+        compare(st.phase, "break");          // use Continue/Skip during a break, not presets
 
         var work = start50x10();
         st = Machine.handle(work, { type: "startPreset", preset: defaultPreset() }, t0 + 10 * min);
@@ -1648,295 +1627,5 @@ TestCase {
         compare(st.phaseStartedAt, 0);
         st = Machine.handle(st, { type: "enable" }, localAt(16, 50));
         compare(st.phaseStartedAt, localAt(16, 50));
-    }
-
-    // --- SPEC-006: forced breaks (no Skip; Large Break delays capped at 3) ---
-
-    // One Delay press from a break, then the delayed work running out back into
-    // the break. Returns the state at the re-entered break (or, when the delay
-    // was refused, the unchanged break state).
-    function delayAndReturn(brk) {
-        let delayed = Machine.handle(brk, { type: "delayBreak" }, brk.deadline - 1 * min);
-        if (delayed === brk)
-            return brk;
-        return Machine.handle(delayed, { type: "tick" }, delayed.deadline);
-    }
-
-    function test_limitConstant_isThree() {
-        compare(Machine.LARGE_BREAK_DELAY_LIMIT, 3);
-    }
-
-    function test_smallBreak_delayIsUnlimited() {
-        var st = startBreak();
-        for (let i = 0; i < 7; i++) {
-            compare(st.phase, "break");
-            compare(st.largeBreak, false);
-            compare(st.canDelay, true);
-            compare(st.delayLimited, false);
-            compare(st.delaysLeft, null);
-            let next = delayAndReturn(st);
-            verify(next !== st, "small-break delay #" + (i + 1) + " must be accepted");
-            st = next;
-        }
-        compare(st.phase, "break");
-        compare(st.largeDelaysUsed, 0);          // small breaks never count
-        compare(st.completedBlocks, 1);
-    }
-
-    function test_largeBreak_flags_beforeAnyDelay() {
-        var st = largeBreakState();
-        compare(st.phase, "break");
-        compare(st.largeBreak, true);
-        compare(st.largeDelaysUsed, 0);
-        compare(st.canDelay, true);
-        compare(st.delayLimited, true);
-        compare(st.delaysLeft, 3);
-    }
-
-    function test_largeBreak_threeDelaysFromBreak_fourthRefused() {
-        var st = largeBreakState();
-        for (let i = 1; i <= 3; i++) {
-            let delayed = Machine.handle(st, { type: "delayBreak" }, st.deadline - 1 * min);
-            verify(delayed !== st, "large-break delay #" + i + " must be accepted");
-            compare(delayed.phase, "work");
-            compare(delayed.pendingBreak, true);
-            compare(delayed.largeDelaysUsed, i);
-            compare(delayed.completedBlocks, 3);     // the aborted large break is un-counted
-            // The delayed work runs out → the break is large again.
-            st = Machine.handle(delayed, { type: "tick" }, delayed.deadline);
-            compare(st.phase, "break");
-            compare(st.largeBreak, true);
-            compare(st.completedBlocks, 4);
-            compare(st.largeDelaysUsed, i);
-            compare(st.delaysLeft, 3 - i);
-        }
-        compare(st.canDelay, false);
-        compare(st.delaysLeft, 0);
-        var refused = Machine.handle(st, { type: "delayBreak" }, st.deadline - 1 * min);
-        verify(refused === st, "the 4th delay must return the state unchanged");
-        compare(refused.phase, "break");
-        compare(refused.largeDelaysUsed, 3);
-    }
-
-    function test_largeBreak_extendingPendingDelay_countsEachUse() {
-        // delayBreak while work && pendingBreak is a use too.
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        compare(st.largeDelaysUsed, 1);
-        compare(st.canDelay, true);              // work + pendingBreak, next break is large
-        compare(st.delaysLeft, 2);
-        st = Machine.handle(st, { type: "delayBreak" }, t0 + 52 * min);
-        compare(st.largeDelaysUsed, 2);
-        compare(st.deadline, t0 + 57 * min);
-        st = Machine.handle(st, { type: "delayBreak" }, t0 + 53 * min);
-        compare(st.largeDelaysUsed, 3);
-        compare(st.deadline, t0 + 58 * min);
-        compare(st.canDelay, false);
-        compare(st.delaysLeft, 0);
-        var refused = Machine.handle(st, { type: "delayBreak" }, t0 + 54 * min);
-        verify(refused === st, "the 4th delay (from the pending-break work) is refused");
-        compare(refused.deadline, t0 + 58 * min);   // not extended
-    }
-
-    function test_largeBreak_mixedDelayPaths_shareOneCounter() {
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);  // 1, from break
-        st = Machine.handle(st, { type: "delayBreak" }, t0 + 52 * min);                    // 2, extend
-        st = Machine.handle(st, { type: "tick" }, st.deadline);                            // large break again
-        compare(st.phase, "break");
-        compare(st.largeDelaysUsed, 2);
-        st = Machine.handle(st, { type: "delayBreak" }, st.deadline - 1 * min);            // 3, from break
-        compare(st.largeDelaysUsed, 3);
-        compare(Machine.handle(st, { type: "delayBreak" }, st.deadline - 1) === st, true);
-    }
-
-    function test_largeBreak_counterSurvivesStartBreakNow() {
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        st = Machine.handle(st, { type: "startBreakNow" }, t0 + 53 * min);
-        compare(st.phase, "break");
-        compare(st.largeBreak, true);
-        compare(st.completedBlocks, 4);
-        compare(st.largeDelaysUsed, 1);
-        compare(st.delaysLeft, 2);
-        compare(st.canDelay, true);
-    }
-
-    function test_largeBreak_notDelayable_whenWorkNotPending() {
-        // An ordinary Work Block has nothing to delay, and delayBreak is refused.
-        var st = Object.assign(start50x10(), { completedBlocks: 3 });
-        compare(st.canDelay, false);
-        verify(Machine.handle(st, { type: "delayBreak" }, t0 + 5 * min) === st);
-    }
-
-    function test_largeBreak_pausedDelayCounts() {
-        let delayed = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        var locked = Machine.handle(delayed, { type: "screenLocked" }, t0 + 52 * min);
-        var st = Machine.handle(locked, { type: "delayBreak" }, t0 + 53 * min);
-        compare(st.paused, true);
-        compare(st.largeDelaysUsed, 2);
-        compare(st.pausedRemainingMs, 9 * min);
-    }
-
-    function test_largeBreak_counterResetsWhenBreakCompletes() {
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        st = Machine.handle(st, { type: "tick" }, st.deadline);       // large break again
-        compare(st.largeDelaysUsed, 1);
-        var wait = Machine.handle(st, { type: "tick" }, st.deadline);  // break ends
-        compare(wait.phase, "wait");
-        compare(wait.largeDelaysUsed, 0);
-        var cont = Machine.handle(wait, { type: "continue" }, wait.deadline + 1 + t0 + 200 * min);
-        compare(cont.largeDelaysUsed, 0);
-    }
-
-    function test_largeBreak_nextLargeBreak_getsFreshAllowance() {
-        // Use all 3 delays, finish the break, run a whole cycle: the next Large
-        // Break has 3 delays again.
-        var st = largeBreakState();
-        for (let i = 0; i < 3; i++)
-            st = delayAndReturn(st);
-        compare(st.canDelay, false);
-        var breakEnd = st.deadline;
-        st = Machine.handle(st, { type: "tick" }, breakEnd);               // break completes
-        compare(st.phase, "wait");
-        st = Machine.handle(st, { type: "continue" }, breakEnd + 1);
-        compare(st.phase, "work");
-        compare(st.largeDelaysUsed, 0);
-        st = workBreakDone(st);
-        st = workBreakDone(st);
-        st = workBreakDone(st);                  // blocks 5-7 breaks done
-        st = Machine.handle(st, { type: "tick" }, st.deadline);   // block 8 → large break
-        compare(st.largeBreak, true);
-        compare(st.delaysLeft, 3);
-        compare(st.canDelay, true);
-    }
-
-    function test_largeBreak_counterResetsOnFreshStart() {
-        var used = Object.assign(Machine.initialState(), { largeDelaysUsed: 2 });
-        var st = Machine.handle(used, { type: "startPreset", preset: defaultPreset() }, t0);
-        compare(st.largeDelaysUsed, 0);
-        // From the finished-break wait, a preset is a fresh block too.
-        var brk = largeBreakState();
-        var spent = Machine.handle(Machine.handle(brk, { type: "delayBreak" }, t0 + 51 * min),
-                                   { type: "tick" }, t0 + 56 * min);
-        var wait = Machine.handle(spent, { type: "tick" }, spent.deadline);
-        st = Machine.handle(wait, { type: "startPreset", preset: defaultPreset() }, spent.deadline + 5 * min);
-        compare(st.largeDelaysUsed, 0);
-    }
-
-    function test_largeBreak_counterResetsOnDisableAndEnable() {
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        compare(st.largeDelaysUsed, 1);
-        var dis = Machine.handle(st, { type: "disable" }, t0 + 52 * min);
-        compare(dis.largeDelaysUsed, 0);
-        var en = Machine.handle(Object.assign(dis, { largeDelaysUsed: 2 }), { type: "enable" }, t0 + 60 * min);
-        compare(en.largeDelaysUsed, 0);
-    }
-
-    function test_largeBreak_workEndingPast1700_resetsCounter() {
-        var st = Object.assign(startedAt(16, 30), { completedBlocks: 3, largeDelaysUsed: 2 });
-        st = tickAt(st, 17, 20);                 // block crossed 17:00 → idle, no break
-        compare(st.phase, "idle");
-        compare(st.largeDelaysUsed, 0);
-    }
-
-    function test_largeBreak_breakEndingPast1700_resetsCounter() {
-        var st = Object.assign(startedAt(15, 30), { completedBlocks: 3 });
-        st = tickAt(st, 16, 21);                 // 4th block expired at 16:20 → large break (30)
-        st = Object.assign(st, { largeDelaysUsed: 2, deadline: localAt(17, 10) });
-        st = tickAt(st, 17, 11);
-        compare(st.phase, "idle");
-        compare(st.largeDelaysUsed, 0);
-    }
-
-    function test_largeDelaysUsed_persistenceRoundTrip() {
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        st = Machine.handle(st, { type: "delayBreak" }, t0 + 52 * min);
-        st = Machine.handle(st, { type: "tick" }, st.deadline);
-        compare(st.largeDelaysUsed, 2);
-        // The host persists the plain field and restores it through the sanitizer.
-        var snap = JSON.parse(JSON.stringify({ largeDelaysUsed: st.largeDelaysUsed }));
-        var restored = Machine.decorate(Object.assign({}, st, {
-            largeDelaysUsed: Machine.saneLargeDelaysUsed(snap.largeDelaysUsed)
-        }));
-        compare(restored.largeDelaysUsed, 2);
-        compare(restored.delaysLeft, 1);
-        var d = Machine.handle(restored, { type: "delayBreak" }, restored.deadline - 1 * min);
-        compare(d.largeDelaysUsed, 3);
-        compare(Machine.handle(Machine.handle(d, { type: "tick" }, d.deadline),
-                               { type: "delayBreak" }, d.deadline + 1 * min).largeDelaysUsed, 3);
-    }
-
-    function test_saneLargeDelaysUsed_sanitizes() {
-        compare(Machine.saneLargeDelaysUsed(undefined), 0);   // old snapshot
-        compare(Machine.saneLargeDelaysUsed(null), 0);
-        compare(Machine.saneLargeDelaysUsed("2"), 0);
-        compare(Machine.saneLargeDelaysUsed(NaN), 0);
-        compare(Machine.saneLargeDelaysUsed(Infinity), 0);
-        compare(Machine.saneLargeDelaysUsed(-1), 0);
-        compare(Machine.saneLargeDelaysUsed(1.5), 0);
-        compare(Machine.saneLargeDelaysUsed({}), 0);
-        compare(Machine.saneLargeDelaysUsed(0), 0);
-        compare(Machine.saneLargeDelaysUsed(2), 2);
-        compare(Machine.saneLargeDelaysUsed(3), 3);
-        compare(Machine.saneLargeDelaysUsed(99), 3);          // clamped: never grants extra delays
-    }
-
-    function test_oldSnapshotState_withoutField_defaultsToZero() {
-        var raw = largeBreakState();
-        delete raw.largeDelaysUsed;
-        raw = Machine.decorate(raw);
-        compare(raw.canDelay, true);
-        compare(raw.delaysLeft, 3);
-        var d = Machine.handle(raw, { type: "delayBreak" }, t0 + 51 * min);
-        compare(d.largeDelaysUsed, 1);
-        compare(freshState().largeDelaysUsed, 0);
-    }
-
-    function test_garbageCounterInState_isTreatedSanely() {
-        var st = Machine.decorate(Object.assign(largeBreakState(), { largeDelaysUsed: -5 }));
-        compare(st.delaysLeft, 3);
-        st = Machine.decorate(Object.assign(largeBreakState(), { largeDelaysUsed: 40 }));
-        compare(st.delaysLeft, 0);
-        compare(st.canDelay, false);
-        verify(Machine.handle(st, { type: "delayBreak" }, t0 + 51 * min) === st);
-    }
-
-    function test_flags_inWaitIdleDisabled_areNotDelayable() {
-        var wait = Machine.handle(startBreak(), { type: "tick" }, t0 + 61 * min);
-        var states = [freshState(), wait,
-                      Machine.handle(start50x10(), { type: "disable" }, t0 + 10 * min)];
-        for (let i = 0; i < states.length; i++)
-            compare(states[i].canDelay, false);
-    }
-
-    // --- SPEC-006: restore while away (host restores raw, then ticks once) ---
-
-    // A pendingBreak work block with 2 of 3 Large Break delays spent, as a
-    // snapshot would restore it; its work deadline is t0+56.. and long past.
-    function restoredDelayedLargeWork() {
-        var st = Machine.handle(largeBreakState(), { type: "delayBreak" }, t0 + 51 * min);
-        st = Machine.handle(st, { type: "delayBreak" }, t0 + 52 * min);
-        compare(st.largeDelaysUsed, 2);
-        return JSON.parse(JSON.stringify(Machine.decorate(Object.assign({}, st, { effects: [] }))));
-    }
-
-    function test_restoreWhileAway_delayedWorkExpired_reentersLargeBreakWithCount() {
-        var raw = Machine.decorate(restoredDelayedLargeWork());
-        var workEnd = raw.deadline;
-        // Away past the work deadline but inside the re-entered Large Break (30 min).
-        var st = Machine.handle(raw, { type: "tick" }, workEnd + 10 * min);
-        compare(st.phase, "break");
-        compare(st.largeBreak, true);
-        compare(st.largeDelaysUsed, 2);
-        compare(st.delaysLeft, 1);
-        compare(st.canDelay, true);
-        compare(st.deadline, workEnd + 30 * min);   // anchored at the original expiry
-    }
-
-    function test_restoreWhileAway_breakAlsoExpired_landsInWaitWithCountReset() {
-        var raw = Machine.decorate(restoredDelayedLargeWork());
-        var st = Machine.handle(raw, { type: "tick" }, raw.deadline + 45 * min);
-        compare(st.phase, "wait");
-        compare(st.largeDelaysUsed, 0);
-        compare(st.canDelay, false);
-        compare(st.delayLimited, false);
     }
 }

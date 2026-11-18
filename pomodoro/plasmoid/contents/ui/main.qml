@@ -30,18 +30,13 @@ PlasmoidItem {
         lockSourceAvailable: root.lockSourceAvailable
         // Card writes persist straight into the kcfg database; the cfg* bindings
         // echo them back so the grid re-renders from the stored truth.
-        onPresetsWritten: (json) => root.kcfg.presets = json
-        onDefaultPresetWritten: (presetIndex) => root.kcfg.defaultPreset = presetIndex
-        onDeskReminderEnabledWritten: (enabled) => root.kcfg.deskReminderEnabled = enabled
-        onDeskReminderMinutesWritten: (minutes) => root.kcfg.deskReminderMinutes = minutes
-        onAutoStartEnabledWritten: (enabled) => root.kcfg.autoStartEnabled = enabled
-        onAutoStartMinutesWritten: (minutes) => root.kcfg.autoStartMinutes = minutes
+        onPresetsWritten: (json) => Plasmoid.configuration.presets = json
+        onDefaultPresetWritten: (presetIndex) => Plasmoid.configuration.defaultPreset = presetIndex
+        onDeskReminderEnabledWritten: (enabled) => Plasmoid.configuration.deskReminderEnabled = enabled
+        onDeskReminderMinutesWritten: (minutes) => Plasmoid.configuration.deskReminderMinutes = minutes
+        onAutoStartEnabledWritten: (enabled) => Plasmoid.configuration.autoStartEnabled = enabled
+        onAutoStartMinutesWritten: (minutes) => Plasmoid.configuration.autoStartMinutes = minutes
     }
-
-    // Plasmoid.configuration is a KConfigPropertyMap whose kcfg keys (main.xml)
-    // exist only at runtime; reading it through a `var` keeps qmllint (Qt 6.12)
-    // from flagging every key as a missing property.
-    readonly property var kcfg: Plasmoid.configuration
 
     // ------------------------------------------------------------------ controller
 
@@ -56,12 +51,6 @@ PlasmoidItem {
         property bool continueEnabled: controller.state.phase === "wait" && controller.state.continueEnabled === true
         property bool largeBreak: controller.state.largeBreak === true
         property bool pendingBreak: controller.state.pendingBreak === true
-        // Delay rule (SPEC-006), all derived by the machine: the UI only binds.
-        // delaysLeft is -1 when the break being delayed has no cap.
-        property bool canDelay: controller.state.canDelay === true
-        property bool delayLimited: controller.state.delayLimited === true
-        property int delaysLeft: controller.state.delaysLeft === null || controller.state.delaysLeft === undefined
-            ? -1 : controller.state.delaysLeft
         property var preset: controller.state.preset
         // Desk Overlay mode: the same overlay window shows the desk prompt while
         // it is due; a break/wait phase always takes the window instead (the
@@ -119,7 +108,6 @@ PlasmoidItem {
                 || next.deadline !== controller.state.deadline
                 || next.completedBlocks !== controller.state.completedBlocks
                 || next.pendingBreak !== controller.state.pendingBreak
-                || next.largeDelaysUsed !== controller.state.largeDelaysUsed
                 || next.phaseStartedAt !== controller.state.phaseStartedAt
                 || next.continueEnabled !== controller.state.continueEnabled
                 || next.deskDeadline !== controller.state.deskDeadline
@@ -180,8 +168,6 @@ PlasmoidItem {
                 completedBlocks: controller.state.completedBlocks,
                 cycleLength: controller.state.cycleLength,
                 pendingBreak: controller.state.pendingBreak,
-                // Delays spent on the current Large Break (SPEC-006).
-                largeDelaysUsed: Machine.saneLargeDelaysUsed(controller.state.largeDelaysUsed),
                 // End-of-day rule (SPEC-005): when the running phase began.
                 phaseStartedAt: controller.state.phaseStartedAt || 0,
                 largeBreak: controller.state.largeBreak === true,
@@ -206,6 +192,10 @@ PlasmoidItem {
 
         function continueBreak() {
             dispatch("continue");
+        }
+
+        function skipBreakConfirmed() {
+            dispatch("skipBreakConfirmed");
         }
 
         function delayBreak() {
@@ -243,7 +233,7 @@ PlasmoidItem {
         function restore() {
             var snap = null;
             try {
-                snap = JSON.parse(root.kcfg.stateSnapshot || "null");
+                snap = JSON.parse(Plasmoid.configuration.stateSnapshot || "null");
             } catch (e) {
                 snap = null;
             }
@@ -273,11 +263,6 @@ PlasmoidItem {
                     completedBlocks: snap.completedBlocks || 0,
                     cycleLength: validCycle ? snap.cycleLength : (root.cfgCycleLength || Machine.CYCLE_LENGTH_DEFAULT),
                     pendingBreak: snap.pendingBreak === true,
-                    // Pre-SPEC-006 snapshots carry none; bad values sanitize to 0.
-                    // Only meaningful inside a Large Break or while delaying toward one;
-                    // anywhere else a stale count is dropped.
-                    largeDelaysUsed: (snap.phase === "break" || snap.pendingBreak === true)
-                        ? Machine.saneLargeDelaysUsed(snap.largeDelaysUsed) : 0,
                     // Legacy snapshots carry none: 0 = unknown, rule off (SPEC-005).
                     phaseStartedAt: validPhaseStart ? snap.phaseStartedAt : 0,
                     continueEnabled: snap.phase === "wait",
@@ -325,27 +310,25 @@ PlasmoidItem {
 
     // kcfg-backed config; writes go through these so snapshots are durable immediately.
     property string cfgStateSnapshot
-    onCfgStateSnapshotChanged: root.kcfg.stateSnapshot = cfgStateSnapshot
+    onCfgStateSnapshotChanged: Plasmoid.configuration.stateSnapshot = cfgStateSnapshot
 
     property int cfgCycleLength: {
-        var v = root.kcfg.cycleLength;
+        var v = Plasmoid.configuration.cycleLength;
         return (Number.isInteger(v) && v > 0) ? v : Machine.CYCLE_LENGTH_DEFAULT;
     }
     onCfgCycleLengthChanged: {
         // Take effect for the next breaks; keep the machine carrying the current value.
-        // Re-decorate into a fresh object so the derived delay flags (canDelay,
-        // delaysLeft — they depend on the cycle) and their bindings refresh.
-        controller.state = Machine.decorate(Object.assign({}, controller.state, { cycleLength: cfgCycleLength }));
+        controller.state.cycleLength = cfgCycleLength;
     }
-    readonly property string cfgPresets: root.kcfg.presets
+    readonly property string cfgPresets: Plasmoid.configuration.presets
 
     // ------------------------------------------------- preset card & desk config
 
-    readonly property int cfgDefaultPreset: root.kcfg.defaultPreset
-    readonly property bool cfgDeskReminderEnabled: root.kcfg.deskReminderEnabled
-    readonly property int cfgDeskReminderMinutes: root.kcfg.deskReminderMinutes
-    readonly property bool cfgAutoStartEnabled: root.kcfg.autoStartEnabled
-    readonly property int cfgAutoStartMinutes: Machine.autoStartWindowMinutes(root.kcfg.autoStartMinutes)
+    readonly property int cfgDefaultPreset: Plasmoid.configuration.defaultPreset
+    readonly property bool cfgDeskReminderEnabled: Plasmoid.configuration.deskReminderEnabled
+    readonly property int cfgDeskReminderMinutes: Plasmoid.configuration.deskReminderMinutes
+    readonly property bool cfgAutoStartEnabled: Plasmoid.configuration.autoStartEnabled
+    readonly property int cfgAutoStartMinutes: Machine.autoStartWindowMinutes(Plasmoid.configuration.autoStartMinutes)
 
     // Six-slot view of the stored presets (machine normalization re-seeds lost
     // Built-ins on every read).
@@ -501,8 +484,10 @@ PlasmoidItem {
                 visible = true;
         }
         function close() {
-            if (visible)
+            if (visible) {
                 visible = false;
+                disarm();
+            }
         }
     }
 }
