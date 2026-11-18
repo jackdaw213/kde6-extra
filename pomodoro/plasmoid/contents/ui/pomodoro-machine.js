@@ -14,6 +14,10 @@ function largeBreakMinutes(breakMin) {
 
 var CYCLE_LENGTH_DEFAULT = 4; // three normal breaks, then a large one
 
+// Forced breaks (SPEC-006): there is no Skip. A Large Break may be delayed at
+// most this many times; a normal Break may be delayed without limit.
+var LARGE_BREAK_DELAY_LIMIT = 3;
+
 var DESK_MINUTES_DEFAULT = 30; // Desk Reminder interval when the host supplies garbage
 var AUTO_START_MINUTES_DEFAULT = 5; // Presence window when the host supplies garbage
 
@@ -68,6 +72,17 @@ function normalizePreset(p) {
 function saneCycleLength(v) {
     var n = Math.round(Number(v));
     return (isFinite(n) && n >= 1) ? n : CYCLE_LENGTH_DEFAULT;
+}
+
+// Delays used so far in the current Large Break, as a trustworthy integer in
+// 0..LARGE_BREAK_DELAY_LIMIT. Anything that is not a non-negative integer
+// number (missing in a pre-SPEC-006 snapshot, hand-edited, NaN, a string) is 0;
+// an oversized value clamps to the limit so a corrupt snapshot can never grant
+// extra delays. Public: main.qml restores the snapshot through it.
+function saneLargeDelaysUsed(v) {
+    if (typeof v !== "number" || !Number.isInteger(v) || v <= 0)
+        return 0;
+    return Math.min(v, LARGE_BREAK_DELAY_LIMIT);
 }
 
 // True when p is a preset object worth keeping: a real label and sane minutes.
@@ -144,6 +159,10 @@ function initialState() {
         completedBlocks: 0,   // counts Work Blocks whose break actually started
         cycleLength: CYCLE_LENGTH_DEFAULT,
         pendingBreak: false,  // true while working through a delayed break
+        // Delays spent on the current Large Break (SPEC-006). Survives the delayed
+        // work and the re-entered break; reset when the Large Break completes or
+        // a fresh Work Block / disable / end-of-day stop begins.
+        largeDelaysUsed: 0,
         // Epoch ms the current Work/Break phase began (SPEC-005); 0 = unknown
         // (idle/wait/disabled, or a legacy snapshot) — the end-of-day rule is off.
         phaseStartedAt: 0,
@@ -171,8 +190,39 @@ function initialState() {
     });
 }
 
+// True when the Break this state is in, or is delaying toward, is a Large Break.
+function breakIsLarge(st) {
+    if (st.phase === "break")
+        return st.largeBreak === true;
+    if (st.phase === "work" && st.pendingBreak === true)
+        // delayWork un-counted the aborted break, so the due break is the next one.
+        return (st.completedBlocks + 1) % saneCycleLength(st.cycleLength) === 0;
+    return false;
+}
+
+// The delay rule (SPEC-006), computed from the raw fields so a state that was
+// edited or restored without decorate() is still judged correctly:
+//   delayable  a delay press means something (a Break, or work toward a due one)
+//   limited    the break being delayed is a Large Break (capped)
+//   left       delays remaining before the cap
+//   can        delayBreak would be accepted (ignoring a lock pause)
+function delayRule(st) {
+    var delayable = st.phase === "break" || (st.phase === "work" && st.pendingBreak === true);
+    var limited = delayable && breakIsLarge(st);
+    var left = LARGE_BREAK_DELAY_LIMIT - saneLargeDelaysUsed(st.largeDelaysUsed);
+    return { limited: limited, left: left, can: delayable && (!limited || left > 0) };
+}
+
+// Derived flags the UI binds to and never re-implements:
+//   delayLimited  the break being delayed is a Large Break
+//   delaysLeft    remaining delays for a Large Break, null when uncapped/n.a.
+//   canDelay      delayBreak would be accepted
 function decorate(st) {
     st.remainingMs = function (now) { return Math.max(0, this.deadline - now); };
+    var rule = delayRule(st);
+    st.delayLimited = rule.limited;
+    st.delaysLeft = rule.limited ? rule.left : null;
+    st.canDelay = rule.can;
     return st;
 }
 
@@ -192,15 +242,16 @@ function handle(state, intent, now) {
             return state; // button disabled; defensive
         return withEffects(enterWork(state, state.preset, now, []), [{ type: "hideOverlay" }]);
     case "skipBreakConfirmed":
-        if (state.phase !== "break")
-            return state;
-        return withEffects(enterWork(state, state.preset, now, []), [{ type: "hideOverlay" }]);
+        // SPEC-006: breaks are forced. Skip no longer exists; a stale caller
+        // gets the state back unchanged in every phase.
+        return state;
     case "delayBreak":
+        // The Large Break cap is part of the machine, not the UI (SPEC-006).
+        if (!delayRule(state).can)
+            return state;
         if (state.phase === "break")
             return withEffects(delayWork(state, now, 5 * MIN), [{ type: "hideOverlay" }]);
-        if (state.phase === "work" && state.pendingBreak)
-            return withEffects(delayWork(state, now, 5 * MIN), []); // extend again; no rollback
-        return state;
+        return withEffects(delayWork(state, now, 5 * MIN), []); // extend again; no rollback
     case "startBreakNow":
         // A Paused Work Block is not running: ending it would discard the frozen
         // work the user still owes. Resume it first (unlock), then end it.
@@ -498,6 +549,7 @@ function endOfDay(state, effects) {
     st.phaseStartedAt = 0;
     st.completedBlocks = 0;
     st.pendingBreak = false;
+    st.largeDelaysUsed = 0;
     st.continueEnabled = false;
     st.largeBreak = false;
     st.deskDeadline = 0;
@@ -528,6 +580,7 @@ function endOfDayFromBreak(state) {
 function enterWait(state) {
     var st = Object.assign({}, state);
     st.phase = "wait";
+    st.largeDelaysUsed = 0;   // the Large Break really completed (SPEC-006)
     st.phaseStartedAt = 0;
     st.deadline = 0;
     st.continueEnabled = true;
@@ -551,6 +604,7 @@ function disable(state) {
     st.phase = "disabled";
     st.deadline = 0;
     st.pendingBreak = false;
+    st.largeDelaysUsed = 0;
     st.continueEnabled = false;
     st.largeBreak = false;
     st.phaseStartedAt = 0;
@@ -576,6 +630,9 @@ function delayWork(state, now, extensionMs) {
     if (st.paused === true)
         st.pausedRemainingMs = Math.max(0, st.pausedRemainingMs) + extensionMs;
     st.pendingBreak = true;
+    // A delay of a Large Break spends one of its allowance (both paths).
+    if (breakIsLarge(state))
+        st.largeDelaysUsed = saneLargeDelaysUsed(state.largeDelaysUsed) + 1;
     // A phase already past 17:00 keeps its start, so the delayed work still
     // counts as having crossed the day's end (SPEC-005); otherwise it starts now.
     st.phaseStartedAt = crossedEndOfDay(state, now) ? state.phaseStartedAt : now;
@@ -627,6 +684,7 @@ function enterWork(state, preset, now, effects) {
     st.deadline = now + st.preset.workMin * MIN;
     st.phaseStartedAt = now;
     st.pendingBreak = false;
+    st.largeDelaysUsed = 0;   // every enterWork is a fresh Work Block (SPEC-006)
     st.largeBreak = false;
     st.continueEnabled = false;
     // Every fresh Work Block starts a new posture interval (only when the Desk

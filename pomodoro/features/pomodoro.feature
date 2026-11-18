@@ -29,11 +29,10 @@ Feature: Pomodoro panel widget
     When I press Continue at any later moment
     Then a fresh Work Block of the current preset starts immediately
 
-  Scenario: Skipping a break in flow
+  Scenario: There is no Skip (SPEC-006)
     Given the Break overlay is up and the break timer is still running
-    When I press Skip and confirm
-    Then the overlay closes and a fresh Work Block starts immediately
-    And the cycle advances as if the break had run fully
+    Then the overlay offers no Skip control
+    And a stale skip intent reaching the machine changes nothing
 
   Scenario: Delaying a break
     Given the Break overlay is up
@@ -53,8 +52,8 @@ Feature: Pomodoro panel widget
     And its length is the preset's explicit large-break value if set
     And otherwise derived: break ≤6 min gives 20, 7–12 gives 30, ≥13 gives 40
 
-  Scenario: Skipped break keeps cadence honest
-    Given a work block whose break was skipped
+  Scenario: Delayed breaks keep cadence honest
+    Given a Work Block whose break was delayed and then ran
     When the next work block completes
     Then the cycle has advanced by two
 
@@ -271,7 +270,7 @@ Feature: Pomodoro panel widget
   Scenario: Lock source unavailable
     Given the lock state cannot be read
     Then auto-start and Work Block pause are off
-    And manual start, continue, skip, disable, and enable still work
+    And manual start, continue, disable, and enable still work
     And a Work Block already paused stays frozen until Disable and Enable
 
   Scenario: The lock source recovers
@@ -325,7 +324,7 @@ Feature: Pomodoro panel widget
 
   Scenario: Manual starts ignore the gate
     Given the widget is idle at any hour outside Working hours
-    When I click a preset, Enable, Continue, Skip, or Delay
+    When I click a preset, Enable, Continue, or Delay
     Then the action works exactly as it does inside Working hours
 
 # --- End-of-day stop (SPEC-005) ---
@@ -388,3 +387,42 @@ Feature: Pomodoro panel widget
     Given the Cycle has counted Breaks earlier in the day
     When the end-of-day stop sends the timer to idle
     Then the next day's first Break is the first of a fresh Cycle
+
+  # --- Forced breaks (SPEC-006) ---
+
+  Scenario: A normal break can be delayed without limit
+    Given a normal Break is up
+    When I press "Delay break 5 minutes" and the delayed work runs out, over and over
+    Then every press is accepted
+    And the control never shows a remaining count
+
+  Scenario: A Large Break can be delayed three times
+    Given a Large Break is up
+    When I press "Delay break 5 minutes" and the delayed work runs out three times
+    Then the next Break is a Large Break again each time
+    And the overlay button read "(2 left)", "(1 left)", then is disabled and grayed
+    And a hint says the large break can no longer be delayed
+    And a fourth Delay intent is refused by the machine
+
+  Scenario: Extending an active delay counts as a use
+    Given a Large Break was delayed once and I am working through the delay
+    When I press Delay in the popup twice more
+    Then the allowance is spent and the popup's Delay control is disabled
+    And a further Delay is refused
+
+  Scenario: The allowance survives Start Break Now
+    Given a Large Break was delayed once
+    When I choose "Start break now" in the popup
+    Then the Large Break starts with 2 delays left
+
+  Scenario: The allowance is per Large Break
+    Given a Large Break whose delays were all used
+    When the Large Break completes and the cycle reaches the next Large Break
+    Then it again allows 3 delays
+    And a fresh Work Block, Disable, or the end-of-day stop also resets the count
+
+  Scenario: The allowance survives a restart
+    Given a Large Break with 2 delays used
+    When plasmashell restarts
+    Then the restored state still has 1 delay left
+    And an old snapshot without the field restores with the full allowance

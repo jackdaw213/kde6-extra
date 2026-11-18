@@ -22,7 +22,7 @@ Auto-start fires only inside Working hours — 9:00 to 17:00 local time, every d
 6. As a user, I want a block started at 16:59 to run its full length past 17:00, so that the gate governs starts, not runs.
 7. As a user, I want the meeting-mode (Disabled) re-arm path to respect Working hours too, so that a re-armed Disable cannot start a block in the evening.
 8. As a user, I want the gate on every day of the week, so that Saturday mornings behave like Monday mornings.
-9. As a user, I want manual starts (presets, Enable, Continue, Skip, Delay) to work at any hour, so that the gate never blocks a choice I make myself.
+9. As a user, I want manual starts (presets, Enable, Continue, Delay) to work at any hour, so that the gate never blocks a choice I make myself.
 10. As a user, I want no new settings for the hours, so that the card stays as it is.
 
 ## Scenarios
@@ -75,7 +75,7 @@ Feature extension: Working-hours gate for Auto-start (SPEC-004)
 
   Scenario: Manual starts ignore the gate
     Given the widget is idle at any hour outside Working hours
-    When I click a preset, Enable, Continue, Skip, or Delay
+    When I click a preset, Enable, Continue, or Delay
     Then the action works exactly as it does inside Working hours
 ```
 

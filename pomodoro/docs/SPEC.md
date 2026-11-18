@@ -10,7 +10,7 @@ When working long sessions I lose track of breaks entirely — I either never re
 
 ## Solution
 
-A Plasma 6 panel widget that runs Work Blocks and Breaks on selectable presets (50/10 default). When a Work Block expires, a fullscreen, always-on-top overlay blows the entire screen announcing rest time, pausing all media. The break runs its course with Continue disabled; afterward the overlay waits patiently for however long I actually rest. I can skip a break (with confirmation), delay one by five minutes, extend or shorten via custom values, disable everything for a meeting, and trust that reboots never distort a running timer. Every 4th work block earns a large break.
+A Plasma 6 panel widget that runs Work Blocks and Breaks on selectable presets (50/10 default). When a Work Block expires, a fullscreen, always-on-top overlay blows the entire screen announcing rest time, pausing all media. The break runs its course with Continue disabled; afterward the overlay waits patiently for however long I actually rest. I cannot skip a break (SPEC-006), but I can delay one by five minutes (Large Breaks: at most 3 times), extend or shorten via custom values, disable everything for a meeting, and trust that reboots never distort a running timer. Every 4th work block earns a large break.
 
 ## User Stories
 
@@ -32,13 +32,13 @@ A Plasma 6 panel widget that runs Work Blocks and Breaks on selectable presets (
 13. As a user, I want the "Continue back to work" button disabled and grayed out for the whole break duration, so that I'm not tempted to cut rest short by accident.
 14. As a user, I want Continue to enable exactly when the break timer finishes and then wait indefinitely, so that taking 12 or 15 minutes instead of 10 costs me nothing and involves no second timer.
 15. As a user, I want Continue to start a fresh full work block, so that returning to work always means a complete block.
-16. As a user, I want a separate Skip control available during the break, guarded by a confirmation click, so that when I'm mid-flow I can deliberately return to work immediately.
+16. ~~As a user, I want a separate Skip control available during the break, guarded by a confirmation click.~~ *(Removed by SPEC-006: there is no Skip; breaks are forced. Delay Break is the only escape, capped at 3 per Large Break.)*
 17. As a user, I want the overlay to show the remaining break time, so that I know how long I have.
-18. As a user, I want a "Delay break 5 minutes" button when a work block expires, so that I can finish a small urgent task before resting; each click adds 5 more minutes.
+18. As a user, I want a "Delay break 5 minutes" button when a work block expires, so that I can finish a small urgent task before resting; each click adds 5 more minutes. *(Amended by SPEC-006: unlimited for a normal break, at most 3 per Large Break.)*
 19. As a user, I want a "Start break now" action in the panel popup while work is running, so that I can cut a delayed work period short when my task finishes early.
 20. As a user, I want every 4th work block's break to be a Large Break (three normal, then one large), so that I get a deeper rest on a sustainable cadence.
 21. As a user, I want the Large Break length derived automatically (break ≤6 min → 20; 7–12 → 30; ≥13 → 40) unless my preset specifies one, so that large rests scale sensibly without my input.
-22. As a user, I want the cycle to advance on every completed work block — even ones whose break I skipped — so that a large break always arrives on schedule.
+22. As a user, I want the cycle to advance on every completed work block — even ones whose break I delayed — so that a large break always arrives on schedule.
 23. As a user, I want "Disable for now" in the popup, so that a 30-minute meeting doesn't fight my timer.
 24. As a user, I want re-enabling after disable to start a fresh default work block, so that coming back is predictable.
 25. As a user, I want running phases tracked by wall-clock deadlines, so that logout, reboot, or a plasmashell crash never loses or stretches a timer.
@@ -76,11 +76,9 @@ Feature: Pomodoro panel widget
     When I press Continue at any later moment
     Then a fresh Work Block of the current preset starts immediately
 
-  Scenario: Skipping a break in flow
+  Scenario: There is no Skip (SPEC-006)
     Given the Break overlay is up and the break timer is still running
-    When I press Skip and confirm
-    Then the overlay closes and a fresh Work Block of the current preset starts immediately
-    And the cycle advances as if the break had run fully
+    Then the overlay offers no Skip control
 
   Scenario: Delaying a break
     Given the Break overlay is up
@@ -100,8 +98,8 @@ Feature: Pomodoro panel widget
     And its length is the preset's explicit large-break value if set
     And otherwise derived: break ≤6 min gives 20, 7–12 gives 30, ≥13 gives 40
 
-  Scenario: Skipped break keeps cadence honest
-    Given a work block whose break was skipped
+  Scenario: Delayed break keeps cadence honest
+    Given a work block whose break was delayed and then ran
     When the next work block completes
     Then the cycle has advanced by two
 
@@ -131,12 +129,12 @@ Feature: Pomodoro panel widget
 ## Implementation Decisions
 
 - **Shape**: a single Plasma 6 Plasmoid (QML 6). The break overlay is owned by the widget itself and rendered on a Wayland layer-shell surface at the Overlay layer via LayerShellQt (ADR-0001 as amended by ADR-0002), so its buttons call the machine in-process — no IPC anywhere. The KWin-script approach was abandoned after live probes proved no intent channel can exist from KWin declarative scripts (see ADR-0002).
-- **State machine**: all domain behavior (phases, deadlines, cycle, presets) lives in one pure QML/JS module — `pomodoro-machine.js` — with no Qt/Plasma imports. Intents in (`startPreset`, `tick`, `skipBreakConfirmed`, `delayBreak`, `startBreakNow`, `disable`, `enable`), state snapshot out. Pure means it is the single test seam (below).
+- **State machine**: all domain behavior (phases, deadlines, cycle, presets) lives in one pure QML/JS module — `pomodoro-machine.js` — with no Qt/Plasma imports. Intents in (`startPreset`, `tick`, `delayBreak`, `startBreakNow`, `disable`, `enable`), state snapshot out. Pure means it is the single test seam (below).
 - **Time**: every phase stores an absolute wall-clock deadline (epoch ms), never a countdown. Remaining time is `deadline − now`. Persistence = writing the deadline into the Plasmoid config; restoration = recompute on load. A deadline already passed at restore time transitions immediately (work expiry → break; break expiry → enabled-continue wait). *(Amended by SPEC-003 and ADR-0003: a Work Block paused by a screen lock has no active deadline and shifts its deadline by the paused duration on resume. Breaks keep this wall-clock rule.)*
-- **Overlay contract**: the overlay is a widget-owned window bound to the controller's state: rest message, remaining mm:ss (from the wall-clock deadline, restart-surviving), Continue (disabled until break deadline, grayed), Skip (two-click confirm-guarded), Delay 5. Button handlers dispatch machine intents directly.
+- **Overlay contract**: the overlay is a widget-owned window bound to the controller's state: rest message, remaining mm:ss (from the wall-clock deadline, restart-surviving), Continue (disabled until break deadline, grayed), Delay 5 (Large Break: 3 per break, SPEC-006); no Skip. Button handlers dispatch machine intents directly.
 - **Media pause**: at break start, enumerate MPRIS2 players on the session bus and call Pause on each. No resume path exists anywhere.
 - **Chime**: freedesktop sound-theme event (libcanberra or `KNotification`), played only at break start. *(Superseded by SPEC-002: bundled soft piano-style Ogg in the plasmoid, at break start and Desk Overlay.)*
-- **Cycle**: integer counter in persisted config; incremented on every Work Block completion (expiry or "start break now"); break skip does not touch it. Large break due when `counter % cycleLength === 0` with `cycleLength` defaulting to 4. Cycle length is user-configurable; the large-break derivation thresholds are fixed constants (see SPEC-002 round 5); per-preset explicit large-break minutes override derivation. *(Round 3b note: `cycleLength` is config-file-only since the Configure Presets page was removed; per-preset large-break editing is consciously deferred — see SPEC-002.)*
+- **Cycle**: integer counter in persisted config; incremented on every Work Block completion (expiry or "start break now"); a delayed break is un-counted and re-counted when it starts. Large break due when `counter % cycleLength === 0` with `cycleLength` defaulting to 4. Cycle length is user-configurable; the large-break derivation thresholds are fixed constants (see SPEC-002 round 5); per-preset explicit large-break minutes override derivation. *(Round 3b note: `cycleLength` is config-file-only since the Configure Presets page was removed; per-preset large-break editing is consciously deferred — see SPEC-002.)*
 - **Presets**: stored in the Plasmoid config as a list of {label, workMin, breakMin, largeBreakMin?}; default seed 50/10, 25/5, 45/15; editor enforces the 5-total cap. *(Superseded by SPEC-002: six fixed slots — three locked Built-ins + three user presets — managed in the popup card.)*
 - **Panel UI**: Kirigami-based plasmoid representation; icon swaps to remaining-time text while running; popup lists presets, Custom…, Start break now (when applicable), Disable for now. *(Superseded rounds 2–3: popup is a two-page card — 2×3 preset grid with dashed empty slots, gear-opened settings page with add/edit/delete/star and Desk Reminder; no Custom row.)*
 - **Packaging**: standard Plasmoid package (`metadata.json`, `ui/`, `contents/`), installable via `kpackagetool6 -t Plasma/Applet`.
@@ -158,6 +156,6 @@ Feature: Pomodoro panel widget
 
 ## Further Notes
 
-- All decisions trace to the grilling session; glossary terms (Work Block, Break, Preset, Large Break, Cycle, Skip, Delay Break, Start Break Now, Disabled for now, Media Pause, Wall-clock deadline) are defined in `CONTEXT.md` and used here deliberately.
+- All decisions trace to the grilling session; glossary terms (Work Block, Break, Preset, Large Break, Cycle, Delay Break, Start Break Now, Disabled for now, Media Pause, Wall-clock deadline) are defined in `CONTEXT.md` and used here deliberately.
 - SPEC-003 adds Presence-driven auto-start and lock-paused Work Blocks. It supersedes the wall-clock guarantee for a paused Work Block only.
 - Overlay language: the overlay announces "Rest time" with remaining break time.
