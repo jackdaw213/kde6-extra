@@ -51,5 +51,10 @@ kwriteconfig6 --file kwinrc --group Effect-keep-above-outline --key CustomColor 
 
 - **Rebuild after every KWin upgrade** — effect plugins link against the
   installed KWin and can fail to load after ABI changes.
+- Arch: `sudo ./install-pacman-hook.sh` installs a pacman hook that runs
+  `rebuild-on-kwin-update.sh` after each `kwin` install/upgrade (build as the
+  owner of this folder, install as root), and rebuilds once now. Log out and
+  in after an upgrade to load the new build. Remove the hook with
+  `sudo rm /etc/pacman.d/hooks/90-keep-above-outline.hook`.
 - Keep the effect API compat defines in `CMakeLists.txt` in sync when
   rebasing onto a new upstream release.
