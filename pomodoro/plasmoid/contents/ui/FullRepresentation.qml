@@ -149,9 +149,6 @@ Item {
     // exactly, 19 gu keeps headroom for real font metrics.
     implicitWidth: Kirigami.Units.gridUnit * 19
 
-    // One width for both toggles (work + desk), so they line up and never
-    // jump when the label changes between Pause, Start and Resume.
-    readonly property real toggleWidth: Kirigami.Units.gridUnit * 5.5
     readonly property real frameMargin: Kirigami.Units.gridUnit * 0.5
     readonly property real cellGap: Kirigami.Units.smallSpacing
     readonly property real cellWidth: Math.max(0, (full.width - 2 * full.frameMargin - 2 * full.cellGap) / 3)
@@ -213,25 +210,30 @@ Item {
                     objectName: "statusHeading"
 
                     level: 4
-                    Layout.fillWidth: true
                     wrapMode: Text.NoWrap
-                    elide: Text.ElideRight
                     text: full.statusText()
                 }
 
-                // One Pause/Start toggle beside the work time: Pause = "Disable
-                // for now" (meeting mode), Start = Enable (a fresh Default Preset).
-                CenteredButton {
-                    id: enableButton
+                // The Desk Clock reads on the same line as the work clock,
+                // right-aligned; it elides first when the line is short.
+                QQC2.Label {
+                    objectName: "deskStatus"
 
-                    objectName: "enableButton"
-                    Layout.preferredWidth: full.toggleWidth
-                    icon.name: full.phase === "disabled" ? "media-playback-start" : "media-playback-pause"
-                    // qmllint disable unqualified
-                    text: full.phase === "disabled" ? i18n("Start") : i18n("Pause")
-                    // qmllint enable unqualified
-                    onClicked: full.phase === "disabled" ? full.ctrl.enable() : full.ctrl.disable()
+                    visible: full.deskEnabled
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
+                    text: full.ctrl.deskText || ""
                 }
+
+                // Keeps the gear at the right edge when the desk clock is off.
+                Item {
+                    visible: !full.deskEnabled
+                    Layout.fillWidth: true
+                }
+
 
                 QQC2.ToolButton {
                     id: settingsGear
@@ -342,49 +344,41 @@ Item {
                 }
 
 
-                Kirigami.Separator {
-                    objectName: "deskSeparator"
 
-                    visible: full.deskEnabled
-                    Layout.fillWidth: true
-                }
-
-                // Desk Clock: the live status on its own line, then a
-                // full-width button that lines up with the buttons above.
-                // Desk Clock: same shape as the header — live status on the
-                // left, one Pause/Resume toggle on the right, aligned under the
-                // work toggle (the spacer takes the gear's place).
+                // Two toggles in one row, equal halves: work on the left
+                // (Pause = Disable for now, Start = Enable), desk on the right.
                 RowLayout {
-                    objectName: "deskRow"
+                    objectName: "toggleRow"
 
-                    visible: full.deskEnabled
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
 
-                    QQC2.Label {
-                        objectName: "deskStatus"
+                    CenteredButton {
+                        id: enableButton
 
+                        objectName: "enableButton"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        wrapMode: Text.NoWrap
-                        elide: Text.ElideRight
-                        text: full.ctrl.deskText || ""
+                        Layout.preferredWidth: 1
+                        icon.name: full.phase === "disabled" ? "media-playback-start" : "media-playback-pause"
+                        // qmllint disable unqualified
+                        text: full.phase === "disabled" ? i18n("Start work") : i18n("Pause work")
+                        // qmllint enable unqualified
+                        onClicked: full.phase === "disabled" ? full.ctrl.enable() : full.ctrl.disable()
                     }
 
                     CenteredButton {
                         objectName: "deskPauseButton"
 
-                        Layout.preferredWidth: full.toggleWidth
+                        visible: full.deskEnabled
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
                         icon.name: full.deskUserPaused ? "media-playback-start" : "media-playback-pause"
                         // qmllint disable unqualified
-                        text: full.deskUserPaused ? i18n("Resume") : i18n("Pause")
+                        text: full.deskUserPaused ? i18n("Resume desk") : i18n("Pause desk")
                         // qmllint enable unqualified
                         onClicked: full.deskUserPaused ? full.ctrl.deskResume() : full.ctrl.deskPause()
-                    }
-
-                    Item {
-                        Layout.preferredWidth: settingsGear.width
-                        implicitHeight: 1
                     }
                 }
             }

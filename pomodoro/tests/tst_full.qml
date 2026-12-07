@@ -305,12 +305,12 @@ TestCase {
     function test_actions_enableButtonTextAndCalls() {
         let f = makeFull(seedJson, 0);
         let eb = findChild(f, "enableButton");
-        compare(eb.text, "Pause");
+        compare(eb.text, "Pause work");
         eb.clicked();
         compare(suite.mockCtrl.calls.join(","), "disable");
         suite.mockCtrl.calls = [];
         setPhase(f, "disabled", false);
-        compare(eb.text, "Start");
+        compare(eb.text, "Start work");
         eb.clicked();
         compare(suite.mockCtrl.calls.join(","), "enable");
         f.destroy();
@@ -336,9 +336,7 @@ TestCase {
     function test_deskRow_hiddenWhenDeskClockDisabled() {
         let f = makeFull(seedJson, 0, { deskEnabled: false });
         wait(30);
-        let row = findChild(f, "deskRow");
-        verify(row !== null);
-        verify(row.visible === false, "the desk row is hidden when the desk clock is off");
+        verify(findChild(f, "deskStatus").visible === false, "the desk status is hidden when the desk clock is off");
         verify(!shown(f, findChild(f, "deskPauseButton")), "the pause button is not shown");
         f.destroy();
     }
@@ -347,28 +345,46 @@ TestCase {
         let f = makeFull(seedJson, 0);
         let st = findChild(f, "deskStatus");
         let btn = findChild(f, "deskPauseButton");
-        verify(findChild(f, "deskRow").visible === true);
+        verify(st.visible === true);
         compare(st.text, "Sitting · stand in 23 min");
-        compare(btn.text, "Pause");
+        compare(btn.text, "Pause desk");
         suite.mockCtrl.deskInfo = { enabled: true, posture: "stand", running: false,
                                     userPaused: true, due: false, remainingMs: 600000 };
         suite.mockCtrl.deskText = "Desk clock paused";
         wait(30);
         compare(st.text, "Desk clock paused");
-        compare(btn.text, "Resume");
+        compare(btn.text, "Resume desk");
         f.destroy();
     }
 
-    // The work toggle (header) and the desk toggle sit in one column.
-    function test_toggles_lineUpInOneColumn() {
+    // Layout: both clocks on the header line (work left, desk right of it);
+    // both toggles share one row of equal halves under Start break / Delay,
+    // work on the left, desk on the right.
+    function test_layout_clocksInHeader_togglesInOneRow() {
         let f = makeFull(seedJson, 0);
-        setPhase(f, "work", false);
+        setPhase(f, "work", true);
         wait(30);
+        let h = findChild(f, "statusHeading"), ds = findChild(f, "deskStatus");
+        let hp = h.mapToItem(f, 0, 0), dsp = ds.mapToItem(f, 0, 0);
+        verify(Math.abs((hp.y + h.height / 2) - (dsp.y + ds.height / 2)) <= 2, "the desk clock is on the header line");
+        verify(dsp.x >= hp.x + h.width - 0.5, "the desk clock is right of the work clock");
         let w = findChild(f, "enableButton"), d = findChild(f, "deskPauseButton");
         let wp = w.mapToItem(f, 0, 0), dp = d.mapToItem(f, 0, 0);
-        verify(Math.abs(wp.x - dp.x) <= 0.5, "same left edge (" + wp.x + " vs " + dp.x + ")");
-        verify(Math.abs(w.width - d.width) <= 0.5, "same width");
-        verify(dp.y > wp.y, "the desk toggle is below the work toggle");
+        verify(Math.abs(wp.y - dp.y) <= 0.5, "the toggles share one row");
+        verify(dp.x > wp.x, "work toggle left, desk toggle right");
+        verify(Math.abs(w.width - d.width) <= 0.5, "equal halves");
+        let sb = findChild(f, "startBreakNowButton");
+        verify(wp.y > sb.mapToItem(f, 0, 0).y, "the toggles sit under Start break now / Delay");
+        verify(Math.abs(wp.x - sb.mapToItem(f, 0, 0).x) <= 0.5 && Math.abs(w.width - sb.width) <= 0.5,
+               "the work toggle lines up under Start break now");
+        f.destroy();
+    }
+
+    function test_toggleRow_workToggleFullWidthWhenDeskOff() {
+        let f = makeFull(seedJson, 0, { deskEnabled: false });
+        wait(30);
+        let w = findChild(f, "enableButton");
+        verify(Math.abs(w.width - findChild(f, "toggleRow").width) <= 0.5, "the work toggle takes the row");
         f.destroy();
     }
 
@@ -396,7 +412,7 @@ TestCase {
         suite.mockCtrl.deskText = "Desk clock waits for the break to end, then sits again, and again, and again";
         wait(30);
         let st = findChild(f, "deskStatus");
-        verify(st.width <= findChild(f, "deskRow").width + 0.5, "the status never widens the desk row");
+        verify(st.mapToItem(f, st.width, 0).x <= f.width + 0.5, "the status never widens the card");
         verify(st.width < st.implicitWidth, "a status longer than the card elides");
         f.destroy();
     }
