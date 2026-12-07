@@ -305,12 +305,12 @@ TestCase {
     function test_actions_enableButtonTextAndCalls() {
         let f = makeFull(seedJson, 0);
         let eb = findChild(f, "enableButton");
-        compare(eb.text, "Disable for now");
+        compare(eb.text, "Pause");
         eb.clicked();
         compare(suite.mockCtrl.calls.join(","), "disable");
         suite.mockCtrl.calls = [];
         setPhase(f, "disabled", false);
-        compare(eb.text, "Enable");
+        compare(eb.text, "Start");
         eb.clicked();
         compare(suite.mockCtrl.calls.join(","), "enable");
         f.destroy();
@@ -349,13 +349,26 @@ TestCase {
         let btn = findChild(f, "deskPauseButton");
         verify(findChild(f, "deskRow").visible === true);
         compare(st.text, "Sitting · stand in 23 min");
-        compare(btn.text, "Pause desk clock");
+        compare(btn.text, "Pause");
         suite.mockCtrl.deskInfo = { enabled: true, posture: "stand", running: false,
                                     userPaused: true, due: false, remainingMs: 600000 };
         suite.mockCtrl.deskText = "Desk clock paused";
         wait(30);
         compare(st.text, "Desk clock paused");
-        compare(btn.text, "Resume desk clock");
+        compare(btn.text, "Resume");
+        f.destroy();
+    }
+
+    // The work toggle (header) and the desk toggle sit in one column.
+    function test_toggles_lineUpInOneColumn() {
+        let f = makeFull(seedJson, 0);
+        setPhase(f, "work", false);
+        wait(30);
+        let w = findChild(f, "enableButton"), d = findChild(f, "deskPauseButton");
+        let wp = w.mapToItem(f, 0, 0), dp = d.mapToItem(f, 0, 0);
+        verify(Math.abs(wp.x - dp.x) <= 0.5, "same left edge (" + wp.x + " vs " + dp.x + ")");
+        verify(Math.abs(w.width - d.width) <= 0.5, "same width");
+        verify(dp.y > wp.y, "the desk toggle is below the work toggle");
         f.destroy();
     }
 

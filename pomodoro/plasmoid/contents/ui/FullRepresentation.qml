@@ -149,6 +149,9 @@ Item {
     // exactly, 19 gu keeps headroom for real font metrics.
     implicitWidth: Kirigami.Units.gridUnit * 19
 
+    // One width for both toggles (work + desk), so they line up and never
+    // jump when the label changes between Pause, Start and Resume.
+    readonly property real toggleWidth: Kirigami.Units.gridUnit * 5.5
     readonly property real frameMargin: Kirigami.Units.gridUnit * 0.5
     readonly property real cellGap: Kirigami.Units.smallSpacing
     readonly property real cellWidth: Math.max(0, (full.width - 2 * full.frameMargin - 2 * full.cellGap) / 3)
@@ -214,6 +217,20 @@ Item {
                     wrapMode: Text.NoWrap
                     elide: Text.ElideRight
                     text: full.statusText()
+                }
+
+                // One Pause/Start toggle beside the work time: Pause = "Disable
+                // for now" (meeting mode), Start = Enable (a fresh Default Preset).
+                CenteredButton {
+                    id: enableButton
+
+                    objectName: "enableButton"
+                    Layout.preferredWidth: full.toggleWidth
+                    icon.name: full.phase === "disabled" ? "media-playback-start" : "media-playback-pause"
+                    // qmllint disable unqualified
+                    text: full.phase === "disabled" ? i18n("Start") : i18n("Pause")
+                    // qmllint enable unqualified
+                    onClicked: full.phase === "disabled" ? full.ctrl.enable() : full.ctrl.disable()
                 }
 
                 QQC2.ToolButton {
@@ -324,17 +341,6 @@ Item {
                     }
                 }
 
-                CenteredButton {
-                    id: enableButton
-
-                    objectName: "enableButton"
-                    Layout.fillWidth: true
-                    icon.name: full.phase === "disabled" ? "checkmark" : "dialog-cancel"
-                    // qmllint disable unqualified
-                    text: full.phase === "disabled" ? i18n("Enable") : i18n("Disable for now")
-                    // qmllint enable unqualified
-                    onClicked: full.phase === "disabled" ? full.ctrl.enable() : full.ctrl.disable()
-                }
 
                 Kirigami.Separator {
                     objectName: "deskSeparator"
@@ -345,7 +351,10 @@ Item {
 
                 // Desk Clock: the live status on its own line, then a
                 // full-width button that lines up with the buttons above.
-                ColumnLayout {
+                // Desk Clock: same shape as the header — live status on the
+                // left, one Pause/Resume toggle on the right, aligned under the
+                // work toggle (the spacer takes the gear's place).
+                RowLayout {
                     objectName: "deskRow"
 
                     visible: full.deskEnabled
@@ -357,7 +366,6 @@ Item {
 
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.NoWrap
                         elide: Text.ElideRight
                         text: full.ctrl.deskText || ""
@@ -366,12 +374,17 @@ Item {
                     CenteredButton {
                         objectName: "deskPauseButton"
 
-                        Layout.fillWidth: true
+                        Layout.preferredWidth: full.toggleWidth
                         icon.name: full.deskUserPaused ? "media-playback-start" : "media-playback-pause"
                         // qmllint disable unqualified
-                        text: full.deskUserPaused ? i18n("Resume desk clock") : i18n("Pause desk clock")
+                        text: full.deskUserPaused ? i18n("Resume") : i18n("Pause")
                         // qmllint enable unqualified
                         onClicked: full.deskUserPaused ? full.ctrl.deskResume() : full.ctrl.deskPause()
+                    }
+
+                    Item {
+                        Layout.preferredWidth: settingsGear.width
+                        implicitHeight: 1
                     }
                 }
             }
