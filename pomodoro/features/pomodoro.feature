@@ -53,6 +53,12 @@ Feature: Pomodoro panel widget
     And its length is the preset's explicit large-break value if set
     And otherwise derived: break ≤6 min gives 20, 7–12 gives 30, ≥13 gives 40
 
+  Scenario: The Cycle restarts each calendar day
+    Given the Cycle counted three Breaks yesterday
+    When a Work Block's Break starts today
+    Then it is the first Break of a fresh Cycle
+    And it is never a Large Break
+
   Scenario: Skipped break keeps cadence honest
     Given a work block whose break was skipped
     When the next work block completes
@@ -62,6 +68,7 @@ Feature: Pomodoro panel widget
     Given any state
     When I choose "Disable for now"
     Then all timing, overlay, and media-pause behavior is suspended
+    And the Desk Clock keeps running
     And re-enabling starts a fresh Work Block of the Default Preset
 
   Scenario: Reboot mid-phase
@@ -78,96 +85,128 @@ Feature: Pomodoro panel widget
   # one-off editor is gone — user presets cover arbitrary (work, break) pairs,
   # and the machine still starts any preset payload (restored snapshots).
 
-  # Superseded by SPEC-002: the card holds exactly six fixed slots (three
-  # locked Built-ins + three user slots); there is no open-ended list to
-  # overflow and no refusal path exists anymore.
+  # Superseded by SPEC-006: exactly three presets, all editable; no add or delete.
 
-  Feature extension: preset grid, in-card management, Desk Reminder, chime (SPEC-002)
+  Feature extension: presets, Desk Clock and chime (SPEC-006)
 
-  Scenario: Six preset slots in a 2x3 grid
+  Scenario: Three presets in one row
     Given the widget is idle
     When I open the popup
-    Then presets appear as two rows of three with slightly larger font
-    And the three Built-ins (50/10, 25/5, 45/15) are always present and undeletable
+    Then the three presets appear in one row: 55/5, 25/5 and 45/15
+    And the Default Preset carries the star
 
-  Scenario: Clicking a grid preset starts it
+  Scenario: Clicking a preset starts it
     Given the widget is idle
-    When I click a preset in the grid
+    When I click a preset in the row
     Then a Work Block of that preset's work length starts immediately
 
   Scenario: Default preset is chosen, not positional
     Given the popup card is open
-    When I set the Default Preset marker on any of the six slots
-    Then that preset is starred in the grid
+    When I set the Default Preset marker on any of the three presets
+    Then that preset is starred
     And re-enabling after "Disable for now" starts that preset
 
-  Scenario: Managing user presets in the card
+  Scenario: Editing the three presets
     Given the popup card is open
-    When I add a user preset (at most three exist)
-    Then it occupies the user slot whose row offered the Add preset button
-    And it is created as a 30/5 rhythm — never a Built-in duplicate
-    When I edit or delete a user preset in the card
-    Then the change is immediate and the grid reflects it
-    But Built-in presets expose no edit or delete controls
+    When I change a preset's Work, Break or Large minutes in the settings page
+    Then the change is immediate and the row reflects it
+    And no control adds or deletes a preset
 
-  Scenario: User preset labels derive from the minutes
+  Scenario: Preset labels derive from the minutes
     Given the popup card is open
-    When I create or edit a user preset to 40 work minutes and 6 break minutes
-    Then it is labeled "40/6" in the grid and the star picker — its row identifies it by its Work and Break spin values
+    When I set a preset to 40 work minutes and 6 break minutes
+    Then it is labeled "40/6" in the row and the star picker
     And no control offers a custom preset name
-    When I tune a user preset's minutes onto a Built-in's exact rhythm
-    Then the change is refused with "change the minutes" guidance
+
+  Scenario: A garbage stored preset is re-seeded
+    Given the stored preset at slot 3 is not a valid preset
+    When the widget loads
+    Then slot 3 shows its seed, 45/15
 
   Scenario: Per-preset Large break, 0 means automatic
     Given the popup card is open
-    When I set a user preset's Large break to 0
+    When I set a preset's Large break to 0
     Then its scheduled Large Break length is derived automatically: break ≤6 min gives 20, 7–12 gives 30, ≥13 gives 40
-    When I set the user preset's Large break to 45
+    When I set the preset's Large break to 45
     Then its scheduled Large Break lasts 45 minutes
 
   Scenario: No presets page in Configure
     Given I open the widget's Configure dialog
     Then there is no Presets page
 
-  Scenario: Desk reminder counts only during work
-    Given the Desk Reminder is enabled with a 30 minute interval
-    When a Work Block starts
-    Then the desk countdown begins at 30 minutes
-    And it advances only while the phase is work
-    When a new Work Block starts
-    Then the desk countdown is back to 30 minutes
-
-  Scenario: Desk overlay prompts a height change
-    Given a Work Block is running and the desk countdown reaches zero
-    Then a fullscreen overlay appears
-    And it says to change the standing desk height by doing the reverse of what I'm doing now
+  Scenario: The Desk Clock sits for 40 minutes, then asks to stand
+    Given the Desk Clock is on with the default 40 minute sit period
+    When 40 minutes pass while the computer is in use
+    Then the overlay asks "Time to stand up"
     And a chime plays
-    And the Work Block keeps running underneath
-
-  Scenario: Acknowledging the desk overlay
-    Given the Desk Overlay is up
     When I press "Done — I switched"
     Then the overlay goes away
-    And the desk countdown restarts at the full interval
+    And the Desk Clock starts a 20 minute stand period
 
-  Scenario: Break outranks the desk overlay
-    Given the Desk Overlay is up
-    When the Work Block expires
-    Then the overlay shows Break content and the break is enforced as usual
-    And the desk countdown restarts with the next fresh Work Block
+  Scenario: The Desk Clock asks to sit down after standing
+    Given the Desk Clock is standing
+    When its stand period ends
+    Then the overlay asks "Time to sit down"
+    And the overlay says "Change your desk height."
 
-  Scenario: Desk reminder can be switched off
-    Given the Desk Reminder toggle is off in the card
-    When Work Blocks run and expire
-    Then no desk countdown and no Desk Overlay ever occur
+  Scenario: The Desk Clock runs while Disabled or Idle
+    Given the widget is disabled or idle
+    When the computer is in use for 10 minutes
+    Then the Desk Clock has counted those 10 minutes
 
-  Scenario: Desk reminder survives a restart
-    Given a Work Block and a partly elapsed desk countdown were running
-    When the session restarts before the desk deadline
-    Then the desk countdown resumes with its original wall-clock deadline intact
+  Scenario: The Desk Clock freezes during a Break and resumes after it
+    Given the Desk Clock has 10 minutes left in its sit period
+    When a Break runs and the finished-break wait follows
+    Then the Desk Clock is frozen during both
+    When I continue to work
+    Then the Desk Clock resumes with 10 minutes left
+
+  Scenario: A prompt due at the start of a Break shows after it
+    Given the Desk prompt is due when a Break begins
+    Then the Break overlay stays up
+    When the Break ends and I continue to work
+    Then the "Time to stand up" prompt appears
+
+  Scenario: Pause desk clock for a meeting
+    Given the Desk Clock has 15 minutes left in its sit period
+    When I press "Pause desk clock" in the popup
+    Then the popup shows "Desk clock paused"
+    And the Pomodoro keeps running
+    When I press "Resume desk clock" 30 minutes later
+    Then the Desk Clock resumes with 15 minutes left
+
+  Scenario: A lock resets the Desk Clock to sitting
+    Given the Desk Clock is standing with 5 minutes left
+    When the session locks and unlocks
+    Then the Desk Clock starts a full 40 minute sit period
+
+  Scenario: The panel never shows Desk Clock time
+    Given the Desk Clock is running
+    Then the panel icon shows only the Work Block time, or the idle icon
+
+  Scenario: Switching the Desk Clock off
+    Given the Desk Clock is on in the card
+    When I switch it off
+    Then no Desk Clock prompt ever appears
+    And the popup shows no Desk Clock line
+
+  Scenario: The Desk Clock restarts as sitting after a restart
+    Given the Desk Clock is standing with 5 minutes left
+    When plasmashell restarts
+    Then the Desk Clock starts a fresh 40 minute sit period
+    And a Desk Clock pause that was on before the restart is still on
+
+  Scenario: Cycle caption counts within the Cycle
+    Given four Breaks have started today with a Cycle length of 4
+    When I open the popup
+    Then the caption reads "Block 1 of 4"
+
+  Scenario: Cycle caption during a Break
+    Given the fourth Break of the day is running
+    Then the caption reads "Break after block 4 of 4"
 
   Scenario: Pleasant short chime
-    Given a Break starts or the Desk Overlay appears
+    Given a Break starts or a Desk Clock prompt appears
     Then a bundled soft piano-style chime plays once, lasting roughly 2 to 3 seconds
 
   Feature extension: Presence-driven auto-start and lock-paused Work Blocks (SPEC-003)
@@ -208,19 +247,19 @@ Feature: Pomodoro panel widget
   Scenario: Missing star falls back
     Given auto-start is on and the star is missing or invalid
     When the Presence window elapses
-    Then a 50/10 Work Block starts
+    Then a 55/5 Work Block starts
 
   Scenario: Lock pauses the Work Block
     Given a Work Block with 20 minutes remaining
     When the session locks
     Then the Work Block remaining time freezes at 20 minutes
-    And the desk countdown freezes
+    And the Desk Clock resets to sitting
 
   Scenario: Unlock resumes the Work Block
     Given a Paused Work Block with 20 minutes remaining
     When the session unlocks 30 minutes later
     Then the Work Block resumes with 20 minutes remaining
-    And the desk countdown resumes from its frozen time
+    And the Desk Clock starts a full sit period
 
   Scenario: A delayed break survives the pause
     Given a delayed Work Block with a pending Break
@@ -239,11 +278,11 @@ Feature: Pomodoro panel widget
     Then the Work Block does not pause
     And the Break starts at the original expiry on the next tick
 
-  Scenario: A desk countdown due at the lock instant keeps its prompt
-    Given a Work Block whose desk countdown reaches zero as the session locks
+  Scenario: A Desk Clock prompt due at the lock instant is dropped
+    Given a Work Block whose Desk Clock period reaches zero as the session locks
     When the session unlocks
-    Then the Desk Overlay appears on the next tick
-    And the desk countdown is not restarted at a full interval
+    Then no Desk Clock prompt appears
+    And the Desk Clock starts a full sit period
 
   Scenario: A Break is never paused
     Given a Break with 8 minutes remaining

@@ -33,6 +33,7 @@ TestCase {
     // whose local wall-clock meaning varies by host timezone.)
     readonly property real tUnlock: atLocal(dayAnchor, 10, 0)
 
+    // A plain custom 50/10 payload for the tests (not a Built-in: there are none).
     function defaultPreset() {
         return { label: "50/10", workMin: 50, breakMin: 10 };
     }
@@ -63,15 +64,17 @@ TestCase {
         compare(st.phase, "break");
         compare(st.deadline, t0 + 60 * min);      // anchored at the expiry instant
         compare(st.completedBlocks, 1);
+        // The leading chime is the Desk Clock: its 40-min period ended during the block.
         compare(st.effects.map(function (e) { return e.type; }),
-                ["showOverlay", "pauseMedia", "chime"]);
+                ["chime", "showOverlay", "pauseMedia", "chime"]);
     }
 
     function test_breakNotCounted_beforeExpiry() {
         var st = Machine.handle(start50x10(), { type: "tick" }, t0 + 49 * min);
         compare(st.phase, "work");
         compare(st.completedBlocks, 0);
-        compare(st.effects.length, 0);
+        // Only the Desk Clock's chime: its 40-min sit period ended during the block.
+        compare(st.effects.map(function (e) { return e.type; }), ["chime"]);
     }
 
     // --- Slice 3: break expiry enables Continue ---
@@ -216,9 +219,9 @@ TestCase {
         var dis = Machine.handle(start50x10(), { type: "disable" }, t0 + 10 * min);
         var st = Machine.handle(dis, { type: "enable" }, t0 + 40 * min);
         compare(st.phase, "work");
-        compare(st.preset.workMin, 50);         // fresh default 50/10, not the old block
-        compare(st.preset.breakMin, 10);
-        compare(st.deadline, t0 + 90 * min);
+        compare(st.preset.workMin, 55);         // fresh default 55/5, not the old block
+        compare(st.preset.breakMin, 5);
+        compare(st.deadline, t0 + 95 * min);
         compare(st.completedBlocks, 0);
     }
 
@@ -232,19 +235,20 @@ TestCase {
         compare(st.deadline, t0 + 65 * min);
     }
 
-    function test_enable_withoutHostDefault_stillUsesBuiltIn50x10() {
+
+    function test_enable_withoutHostDefault_usesTheDefault55x5() {
         var dis = Machine.handle(start50x10(), { type: "disable" }, t0 + 10 * min);
         dis.defaultPreset = null;
         var st = Machine.handle(dis, { type: "enable" }, t0 + 40 * min);
-        compare(st.preset.label, "50/10");
+        compare(st.preset.label, "55/5");
     }
 
-    function test_enable_withGarbageHostDefault_degradesToBuiltIn() {
+    function test_enable_withGarbageHostDefault_degradesToDefault55x5() {
         var dis = Machine.handle(start50x10(), { type: "disable" }, t0 + 10 * min);
         dis.defaultPreset = { label: "x", workMin: NaN, breakMin: -3 };
         var st = Machine.handle(dis, { type: "enable" }, t0 + 40 * min);
-        compare(st.preset.workMin, 50);
-        compare(st.preset.breakMin, 10);
+        compare(st.preset.workMin, 55);
+        compare(st.preset.breakMin, 5);
     }
 
     function test_tickIgnored_whileDisabled() {
@@ -268,7 +272,7 @@ TestCase {
 
     function test_startPreset_fromWait_startsChosenPreset_andHidesOverlay() {
         // Break finished; overlay waits indefinitely. Picking a different preset
-        // must start that block (not silently do nothing / force default 50/10).
+        // must start that block (not silently do nothing or force the default).
         var wait = Machine.handle(startBreak(), { type: "tick" }, t0 + 61 * min);
         var st = Machine.handle(wait, { type: "startPreset",
             preset: { label: "25/5", workMin: 25, breakMin: 5 } }, t0 + 75 * min);
@@ -311,170 +315,268 @@ TestCase {
         compare(Machine.largeBreakMinutes(20), 40);
     }
 
-    // --- Slice 10: Desk Reminder arms at every Work Block start ---
+    // --- SPEC-006 Part B: the Desk Clock (independent sit/stand posture clock) ---
 
-    function test_deskEnabled_armsCountdownAtWorkStart() {
-        var st = Machine.initialState();
-        st.deskEnabled = true;
-        st.deskMinutes = 30;
-        st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, t0);
-        compare(st.phase, "work");
-        compare(st.deskDeadline, t0 + 30 * min);  // full interval from block start
-        compare(st.deskDue, false);
+    // Copies a state with some fields overridden (raw config / restore shapes).
+    function withFields(st, fields) {
+        return Machine.decorate(Object.assign({}, st, fields));
     }
 
-    function test_deskDisabled_leavesNoCountdown() {
-        var st = Machine.handle(freshState(), { type: "startPreset", preset: defaultPreset() }, t0);
+    // A work block of 30 min, so a 40-min sit period has 10 min left at a break.
+    function thirtyMin() {
+        return { label: "30/5", workMin: 30, breakMin: 5 };
+    }
+
+    function test_desk_defaults_areOnSittingWith40And20() {
+        var st = freshState();
+        compare(st.deskEnabled, true);
+        compare(st.deskSitMinutes, 40);
+        compare(st.deskStandMinutes, 20);
+        compare(st.deskPosture, "sit");
         compare(st.deskDeadline, 0);
+        compare(st.deskRemainingMs, 0);
         compare(st.deskDue, false);
+        compare(st.deskUserPaused, false);
+        verify(st.deskMinutes === undefined, "deskMinutes is removed");
+        verify(st.deskPausedRemainingMs === undefined, "deskPausedRemainingMs is removed");
     }
 
-    // --- Slice 11: desk expiry, desk-due persistence, acknowledgement ---
-
-    function startDeskWork() {
-        var st = Machine.initialState();
-        st.deskEnabled = true;
-        st.deskMinutes = 30;
-        return Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, t0);
+    function test_desk_runsFromTheFirstSync_inIdle() {
+        var st = Machine.tick(freshState(), t0);
+        compare(st.phase, "idle");
+        compare(st.deskDeadline, t0 + 40 * min);
+        compare(st.effects.length, 0);
     }
 
-    function test_deskExpiry_showsOverlay_chimes_keepsWorkRunning() {
-        var st = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 30 * min + 1);
-        compare(st.deskDue, true);
-        compare(st.deskDeadline, 0);              // countdown stops while due
-        compare(st.phase, "work");                // the Work Block keeps running underneath
-        compare(st.deadline, t0 + 50 * min);      // untouched
-        compare(st.effects.map(function (e) { return e.type; }),
-                ["showDeskOverlay", "chime"]);
-    }
-
-    function test_deskDue_persistsWithoutRefiring() {
-        var st = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 31 * min);
-        st = Machine.handle(st, { type: "tick" }, t0 + 40 * min);
-        compare(st.deskDue, true);                // stays up until acknowledged/superseded
-        compare(st.effects.length, 0);            // no repeated chime
-    }
-
-    function test_deskAck_dismissesAndRestartsCountdown() {
-        var due = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 31 * min);
-        var st = Machine.handle(due, { type: "deskAck" }, t0 + 35 * min);
-        compare(st.deskDue, false);
-        compare(st.deskDeadline, t0 + 35 * min + 30 * min); // full interval from NOW
-        compare(st.phase, "work");
-        compare(st.effects.map(function (e) { return e.type; }), ["hideOverlay"]);
-    }
-
-    function test_deskAck_withoutDuePromptIsANoop() {
-        var st = startDeskWork();
-        var after = Machine.handle(st, { type: "deskAck" }, t0 + 5 * min);
-        compare(after.effects.length, 0);
-        compare(after.deskDue, false);
-        compare(after.deskDeadline, t0 + 30 * min); // countdown untouched
-    }
-
-    // Defensive symmetry: if Disable somehow fires while the Desk Overlay is up
-    // (unreachable via the fullscreen UI today), the overlay must still be
-    // told to hide — matching disable-during-break behavior.
-    function test_disable_whileDeskDue_hidesOverlay() {
-        var due = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 31 * min);
-        var st = Machine.handle(due, { type: "disable" }, t0 + 32 * min);
-        compare(st.phase, "disabled");
-        compare(st.deskDue, false);
-        compare(st.effects.map(function (e) { return e.type; }), ["hideOverlay"]);
-    }
-
-    // --- Slice 12: a due Break outranks the Desk Overlay; disable clears desk ---
-
-    function test_dueBreak_beatsDeskPrompt_atSameInstant() {
-        // Work and desk deadlines land on the same instant: the Break must win.
-        var st = Machine.initialState();
-        st.deskEnabled = true;
-        st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, t0);
-        st = Machine.decorate(Object.assign({}, st, { deskDeadline: st.deadline }));
-        st = Machine.handle(st, { type: "tick" }, t0 + 50 * min);
-        compare(st.phase, "break");
-        compare(st.deskDue, false);                   // superseded, not co-existing
-        compare(st.deskDeadline, 0);                  // restarts with the next block
-        var types = st.effects.map(function (e) { return e.type; });
-        compare(types.indexOf("showDeskOverlay"), -1);
-        compare(types[0], "showOverlay");             // break content takes the window
-    }
-
-    function test_workExpiry_whileDeskDue_supersedesThePrompt() {
-        var due = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 31 * min);
+    function test_desk_runsInWork_andInDisabled_andDisableDoesNotTouchIt() {
+        var w = Machine.handle(freshState(), { type: "startPreset", preset: defaultPreset() }, t0);
+        compare(w.deskDeadline, t0 + 40 * min);
+        var d = Machine.handle(w, { type: "disable" }, t0 + 10 * min);
+        compare(d.phase, "disabled");
+        compare(d.deskDeadline, t0 + 40 * min);     // the Pomodoro pause does not stop the Desk Clock
+        var due = Machine.tick(d, t0 + 40 * min);
         compare(due.deskDue, true);
-        var st = Machine.handle(due, { type: "tick" }, t0 + 50 * min + 1);
+    }
+
+    function test_desk_startingWorkDoesNotRestartThePosturePeriod() {
+        var st = Machine.tick(freshState(), t0);
+        var w = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, t0 + 10 * min);
+        compare(w.deskDeadline, t0 + 40 * min);
+    }
+
+    function test_desk_breakFreezesAtBreakStart_andResumesAfterWait() {
+        var st = Machine.handle(freshState(), { type: "startPreset", preset: thirtyMin() }, t0);
+        st = Machine.tick(st, t0 + 30 * min + 1);     // break anchored at the expiry
         compare(st.phase, "break");
-        compare(st.deskDue, false);                   // prompt gone; break content shows
-        var types = st.effects.map(function (e) { return e.type; });
-        compare(types.indexOf("showDeskOverlay"), -1);
-    }
-
-    function test_disable_clearsDeskCountdownAndPrompt() {
-        var due = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 31 * min);
-        var st = Machine.handle(due, { type: "disable" }, t0 + 33 * min);
-        compare(st.phase, "disabled");
-        compare(st.deskDue, false);
         compare(st.deskDeadline, 0);
-        var armed = startDeskWork();
-        var off = Machine.handle(armed, { type: "disable" }, t0 + 3 * min);
-        compare(off.deskDeadline, 0);
-        compare(off.deskDue, false);
-    }
-
-    // --- Slice 13: desk countdown survives restarts (wall clock, raw states) ---
-
-    // Builds a state exactly the way main.qml's restore() does: raw fields, no
-    // handle() involved. Pre-SPEC-002 snapshots lack the desk fields entirely.
-    function restoredDeskState(deskDeadline, deskDue, deskEnabled) {
-        return Machine.decorate({
-            phase: "work", deadline: t0 + 50 * min,
-            preset: { label: "50/10", workMin: 50, breakMin: 10 },
-            completedBlocks: 0, cycleLength: 4,
-            pendingBreak: false, continueEnabled: false, largeBreak: false,
-            deskDeadline: deskDeadline, deskDue: deskDue, deskEnabled: deskEnabled,
-            deskMinutes: 30, defaultPreset: null, effects: []
-        });
-    }
-
-    function test_restartedDeskCountdown_resumesWithOriginalDeadline() {
-        var st = Machine.tick(restoredDeskState(t0 + 20 * min, false, true), t0 + 10 * min);
+        compare(st.deskRemainingMs, 10 * min);        // 40 - 30, frozen at the break start
+        st = Machine.tick(st, t0 + 34 * min);
+        compare(st.deskRemainingMs, 10 * min);        // still frozen mid-break
+        st = Machine.tick(st, t0 + 35 * min + 1);     // break over: wait
+        compare(st.phase, "wait");
+        compare(st.deskRemainingMs, 10 * min);
+        st = Machine.handle(st, { type: "continue" }, t0 + 100 * min);
         compare(st.phase, "work");
-        compare(st.deskDeadline, t0 + 20 * min);  // untouched by the restart
-        compare(st.effects.length, 0);
-        st = Machine.tick(st, t0 + 20 * min + 1); // then fires exactly once
+        compare(st.deskDeadline, t0 + 110 * min);     // the 10 min left, from now
+        compare(st.deskRemainingMs, 0);
+    }
+
+    function test_desk_breakFreezesAtTheBreakAnchor_notAtALateTick() {
+        var st = Machine.handle(freshState(), { type: "startPreset", preset: thirtyMin() }, t0);
+        st = Machine.tick(st, t0 + 33 * min);         // tick 3 min late, still in the break
+        compare(st.phase, "break");
+        compare(st.deskRemainingMs, 10 * min);        // frozen at 30 min, not at 33
+    }
+
+    function test_desk_lateTickPastDeskDeadline_promptIsDueNotLost() {
+        var st = Machine.handle(withFields(freshState(), { deskSitMinutes: 10 }),
+                                { type: "startPreset", preset: thirtyMin() }, t0);
+        st = Machine.tick(st, t0 + 60 * min);         // the 10-min period and the block both expired
+        compare(st.phase, "wait");
         compare(st.deskDue, true);
-        compare(st.effects.map(function (e) { return e.type; }),
-                ["showDeskOverlay", "chime"]);
-    }
-
-    function test_restartedDeskDue_promptSurvivesWithoutRechime() {
-        var st = Machine.tick(restoredDeskState(0, true, true), t0 + 45 * min);
-        compare(st.deskDue, true);   // overlay must come back after the restart
-        compare(st.effects.length, 0);
-        var acked = Machine.handle(st, { type: "deskAck" }, t0 + 46 * min);
-        compare(acked.deskDeadline, t0 + 46 * min + 30 * min);
-    }
-
-    function test_legacySnapshotWithoutDeskFields_armsFreshOnFirstTick() {
-        var st = Machine.tick(restoredDeskState(0, false, true), t0 + 10 * min);
-        compare(st.deskDeadline, t0 + 40 * min);  // lazily armed: full interval from now
-        compare(st.effects.length, 0);
-    }
-
-    function test_deskOff_neverArmsLazily() {
-        var st = Machine.tick(restoredDeskState(0, false, false), t0 + 10 * min);
         compare(st.deskDeadline, 0);
-        compare(st.deskDue, false);
-        compare(st.effects.length, 0);
+        compare(st.effects.map(function (e) { return e.type; }),
+                ["chime", "showOverlay", "pauseMedia", "chime"]);
     }
 
-    function test_hostileDeskMinutes_fallBackToDefaultInterval() {
-        var raw = restoredDeskState(0, false, true);
-        raw.deskMinutes = NaN;
-        var st = Machine.handle(raw, { type: "tick" }, t0 + 10 * min);
-        compare(st.deskDeadline, t0 + 10 * min + 30 * min);
+    function test_desk_sitPeriod_firesOnceAndPromptStaysDue() {
+        var st = Machine.tick(freshState(), t0);
+        var due = Machine.tick(st, t0 + 40 * min);
+        compare(due.deskDue, true);
+        compare(due.deskDeadline, 0);
+        compare(due.effects.map(function (e) { return e.type; }), ["chime"]);
+        var later = Machine.tick(due, t0 + 45 * min);
+        compare(later.deskDue, true);
+        compare(later.effects.length, 0);            // no second chime
     }
+
+    function test_desk_sitThenStand_cycle() {
+        var st = Machine.tick(freshState(), t0);
+        var due = Machine.tick(st, t0 + 40 * min);
+        compare(due.deskPosture, "sit");
+        var stand = Machine.handle(due, { type: "deskAck" }, t0 + 41 * min);
+        compare(stand.deskPosture, "stand");
+        compare(stand.deskDue, false);
+        compare(stand.deskDeadline, t0 + 61 * min);  // a 20-min stand period from the ack
+        var standDue = Machine.tick(stand, t0 + 61 * min);
+        compare(standDue.deskDue, true);
+        compare(standDue.deskPosture, "stand");
+        var sit = Machine.handle(standDue, { type: "deskAck" }, t0 + 62 * min);
+        compare(sit.deskPosture, "sit");
+        compare(sit.deskDeadline, t0 + 102 * min);   // a 40-min sit period again
+    }
+
+    function test_desk_ackWithoutDuePromptIsIdentityNoop() {
+        var st = Machine.tick(freshState(), t0);
+        var after = Machine.handle(st, { type: "deskAck" }, t0 + min);
+        verify(after === st, "no prompt: the same state object");
+    }
+
+    function test_desk_pauseFreezesKeepingRemaining_resumeContinues() {
+        var st = Machine.tick(freshState(), t0);
+        var p = Machine.handle(st, { type: "deskPause" }, t0 + 15 * min);
+        compare(p.deskUserPaused, true);
+        compare(p.deskDeadline, 0);
+        compare(p.deskRemainingMs, 25 * min);
+        var still = Machine.tick(p, t0 + 90 * min);
+        compare(still.deskDue, false);                // paused: no prompt however long
+        compare(still.deskRemainingMs, 25 * min);
+        var r = Machine.handle(still, { type: "deskResume" }, t0 + 100 * min);
+        compare(r.deskUserPaused, false);
+        compare(r.deskDeadline, t0 + 125 * min);
+    }
+
+    function test_desk_pauseWhileDue_clearsPrompt_keepsPosture() {
+        var due = Machine.tick(Machine.tick(freshState(), t0), t0 + 40 * min);
+        compare(due.deskDue, true);
+        var p = Machine.handle(due, { type: "deskPause" }, t0 + 41 * min);
+        compare(p.deskDue, false);
+        compare(p.deskPosture, "sit");
+        compare(p.deskUserPaused, true);
+        compare(p.deskRemainingMs, 0);
+        var r = Machine.handle(p, { type: "deskResume" }, t0 + 50 * min);
+        compare(r.deskDeadline, t0 + 90 * min);      // a fresh full sit period
+    }
+
+    function test_desk_lockResetsToSitting_evenWhenNoWorkBlockRuns() {
+        var due = Machine.tick(Machine.tick(freshState(), t0), t0 + 40 * min);
+        var stand = Machine.handle(due, { type: "deskAck" }, t0 + 41 * min);
+        compare(stand.deskPosture, "stand");
+        var locked = Machine.handle(stand, { type: "screenLocked" }, t0 + 45 * min);
+        compare(locked.deskPosture, "sit");
+        compare(locked.deskDeadline, 0);
+        compare(locked.deskRemainingMs, 0);
+        compare(locked.deskDue, false);
+        var unlocked = Machine.handle(locked, { type: "screenUnlocked" }, t0 + 60 * min);
+        compare(unlocked.deskDeadline, t0 + 100 * min); // a full sit period from the unlock
+    }
+
+    function test_desk_lockClearsADuePrompt() {
+        var due = Machine.tick(Machine.tick(freshState(), t0), t0 + 40 * min);
+        var locked = Machine.handle(due, { type: "screenLocked" }, t0 + 41 * min);
+        compare(locked.deskDue, false);
+        compare(locked.deskPosture, "sit");
+    }
+
+    function test_desk_settingOff_clearsEverything_andOnStartsSitting() {
+        var due = Machine.tick(Machine.tick(freshState(), t0), t0 + 40 * min);
+        var off = Machine.tick(withFields(due, { deskEnabled: false }), t0 + 41 * min);
+        compare(off.deskDeadline, 0);
+        compare(off.deskRemainingMs, 0);
+        compare(off.deskDue, false);
+        compare(off.deskPosture, "sit");
+        var on = Machine.tick(withFields(off, { deskEnabled: true }), t0 + 42 * min);
+        compare(on.deskDeadline, t0 + 82 * min);
+    }
+
+    function test_desk_hostileMinutes_fallBackToDefaults() {
+        var st = Machine.tick(withFields(freshState(),
+            { deskSitMinutes: NaN, deskStandMinutes: -5 }), t0);
+        compare(st.deskDeadline, t0 + 40 * min);
+        var stand = Machine.tick(withFields(freshState(),
+            { deskPosture: "stand", deskStandMinutes: "junk", deskSitMinutes: Infinity }), t0);
+        compare(stand.deskDeadline, t0 + 20 * min);
+    }
+
+    function test_desk_configuredMinutes_governThePeriods() {
+        var st = Machine.tick(withFields(freshState(),
+            { deskSitMinutes: 10, deskStandMinutes: 5 }), t0);
+        compare(st.deskDeadline, t0 + 10 * min);
+        var stand = Machine.handle(Machine.tick(st, t0 + 10 * min), { type: "deskAck" }, t0 + 11 * min);
+        compare(stand.deskDeadline, t0 + 16 * min);
+    }
+
+    function test_desk_promptDueAtBreakStart_staysDue_andShowsAfterTheBreak() {
+        var st = Machine.handle(withFields(freshState(), { deskSitMinutes: 10 }),
+                                { type: "startPreset", preset: thirtyMin() }, t0);
+        st = Machine.tick(st, t0 + 10 * min);
+        compare(st.deskDue, true);
+        st = Machine.tick(st, t0 + 30 * min + 1);     // the break starts while the prompt is up
+        compare(st.phase, "break");
+        compare(st.deskDue, true);
+        compare(st.deskDeadline, 0);
+        st = Machine.tick(st, t0 + 35 * min + 1);
+        compare(st.phase, "wait");
+        compare(st.deskDue, true);
+        st = Machine.handle(st, { type: "continue" }, t0 + 40 * min);
+        compare(st.deskDue, true);                    // still asking after the break
+        var acked = Machine.handle(st, { type: "deskAck" }, t0 + 41 * min);
+        compare(acked.deskPosture, "stand");
+        compare(acked.deskDeadline, t0 + 61 * min);
+    }
+
+    function test_desk_pomodoroDisable_keepsPromptUp() {
+        var due = Machine.tick(Machine.tick(freshState(), t0), t0 + 40 * min);
+        var d = Machine.handle(due, { type: "disable" }, t0 + 41 * min);
+        compare(d.deskDue, true);
+        compare(d.effects.length, 0);                 // no break/wait overlay to hide
+    }
+
+    function test_desk_deskInfo_reportsRunningFrozenAndFullPeriod() {
+        var st = Machine.tick(freshState(), t0);
+        var info = Machine.deskInfo(st, t0 + 10 * min);
+        compare(info.enabled, true);
+        compare(info.posture, "sit");
+        compare(info.running, true);
+        compare(info.userPaused, false);
+        compare(info.due, false);
+        compare(info.remainingMs, 30 * min);
+        var p = Machine.handle(st, { type: "deskPause" }, t0 + 10 * min);
+        info = Machine.deskInfo(p, t0 + 20 * min);
+        compare(info.running, false);
+        compare(info.userPaused, true);
+        compare(info.remainingMs, 30 * min);          // frozen, not live
+        var fresh = Machine.deskInfo(freshState(), t0);
+        compare(fresh.remainingMs, 40 * min);         // nothing recorded: a full period
+        var br = Machine.deskInfo(startBreak(), t0 + 55 * min);
+        compare(br.running, false);
+        var off = Machine.deskInfo(withFields(freshState(), { deskEnabled: false }), t0);
+        compare(off.enabled, false);
+        compare(off.running, false);
+    }
+
+    function test_desk_deskRunning_truthTable() {
+        verify(Machine.deskRunning(freshState()), "idle");
+        verify(Machine.deskRunning(start50x10()), "work");
+        verify(Machine.deskRunning(Machine.handle(start50x10(), { type: "disable" }, t0 + min)),
+               "disabled");
+        verify(!Machine.deskRunning(startBreak()), "break");
+        verify(!Machine.deskRunning(Machine.handle(startBreak(), { type: "tick" }, t0 + 61 * min)),
+               "wait");
+        verify(!Machine.deskRunning(withFields(freshState(), { locked: true })), "locked");
+        verify(!Machine.deskRunning(withFields(freshState(), { deskUserPaused: true })), "paused");
+        verify(!Machine.deskRunning(withFields(freshState(), { deskEnabled: false })), "off");
+    }
+
+    function test_desk_deskSync_isIdentityWhenNothingChanges() {
+        var st = Machine.tick(freshState(), t0);
+        verify(Machine.deskSync(st, t0 + min) === st, "running, counting: same object");
+        var off = Machine.deskSync(withFields(st, { deskEnabled: false }), t0);
+        verify(Machine.deskSync(off, t0) === off, "off and reset: same object");
+        var noop = Machine.handle(st, { type: "deskResume" }, t0 + min);
+        verify(noop === st, "a no-op intent keeps its identity");
+    }
+
 
     // --- Slice 8: wall-clock restore across restarts ---
 
@@ -517,10 +619,10 @@ TestCase {
     function test_nonpositiveWorkMin_fallsBackToDefault() {
         var st = Machine.handle(freshState(), { type: "startPreset",
             preset: { label: "g", workMin: 0, breakMin: 10 } }, t0);
-        compare(st.deadline, t0 + 50 * min);
+        compare(st.deadline, t0 + 55 * min);
         st = Machine.handle(freshState(), { type: "startPreset",
             preset: { label: "g", workMin: -20, breakMin: 10 } }, t0);
-        compare(st.deadline, t0 + 50 * min);
+        compare(st.deadline, t0 + 55 * min);
     }
 
     function test_negativeBreakMin_isStillEnforced() {
@@ -529,8 +631,8 @@ TestCase {
             preset: { label: "g", workMin: 50, breakMin: -5 } }, t0);
         st = Machine.handle(st, { type: "tick" }, t0 + 50 * min);
         compare(st.phase, "break");
-        compare(st.deadline, t0 + 60 * min); // default 10-minute break enforced
-        compare(Machine.handle(st, { type: "tick" }, t0 + 55 * min).phase, "break");
+        compare(st.deadline, t0 + 55 * min); // default 5-minute break enforced
+        compare(Machine.handle(st, { type: "tick" }, t0 + 54 * min).phase, "break");
     }
 
     function test_zeroOrNegativeLargeBreakMin_meansDerived() {
@@ -579,12 +681,12 @@ TestCase {
         var raw = Machine.decorate({
             phase: "work", deadline: t0 + 50 * min,
             preset: { label: "g", workMin: NaN, breakMin: -5, largeBreakMin: 0 },
-            completedBlocks: 3, cycleLength: 4,
+            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.dayKey(t0),
             pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
         });
         var st = Machine.tick(raw, t0 + 50 * min);
         compare(st.phase, "break");
-        compare(st.deadline, t0 + 50 * min + 30 * min); // fallback break 10, derived large 30
+        compare(st.deadline, t0 + 50 * min + 20 * min); // fallback break 5, derived large 20
     }
 
     function test_zeroOrJunkCycleLength_fallsBackToDefault() {
@@ -592,7 +694,7 @@ TestCase {
             return Machine.decorate({
                 phase: "work", deadline: t0 + 50 * min,
                 preset: { label: "g", workMin: 50, breakMin: 10 },
-                completedBlocks: 3, cycleLength: cycleLength,
+                completedBlocks: 3, cycleLength: cycleLength, cycleDay: Machine.dayKey(t0),
                 pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
             });
         };
@@ -602,166 +704,98 @@ TestCase {
         compare(st1.largeBreak, true, "cycleLength NaN must fall back to 4");
     }
 
-    // --- Slice 15: six-slot preset storage (SPEC-002) ---
+    // --- SPEC-006 Part C: exactly three editable work presets ---
     // NOTE: no for/while loops with array subscripts in these tests — this lint
     // build crashes on that pattern (see the Slice 9 note above).
 
-    function test_slots_garbageYieldsSeededBuiltinsAndEmptyUserSlots() {
-        [null, "not json", "{}", 42].forEach(function (junk) {
-            var r = Machine.normalizePresetSlots(junk);
-            compare(r.length, 6, "junk=" + junk);
-            compare(r[0].label, "50/10", "junk=" + junk);
+    function test_presets_garbageYieldsTheThreeSeeds() {
+        [null, "not json", "{}", 42, "", "[]"].forEach(function (junk) {
+            var r = Machine.normalizePresets(junk);
+            compare(r.length, 3, "junk=" + junk);
+            compare(r[0].label, "55/5", "junk=" + junk);
             compare(r[1].label, "25/5", "junk=" + junk);
             compare(r[2].label, "45/15", "junk=" + junk);
-            compare(r[3], null, "junk=" + junk);
-            compare(r[4], null, "junk=" + junk);
-            compare(r[5], null, "junk=" + junk);
+            compare(r[0].workMin, 55, "junk=" + junk);
+            compare(r[0].breakMin, 5, "junk=" + junk);
         });
     }
 
-    function test_slots_handEditedAwayBuiltins_areReSeeded() {
-        var r = Machine.normalizePresetSlots(
-            '[null,{"label":"25/5","workMin":25,"breakMin":5},null,{"label":"My 60","workMin":60,"breakMin":9}]');
-        compare(r[0].label, "50/10");      // restored, never lost
-        compare(r[1].label, "25/5");
-        compare(r[2].label, "45/15");      // restored
-        compare(r[3].label, "60/9");       // user label derives from the minutes
-        compare(r[4], null);
-        compare(r[5], null);
+    function test_presets_defaultsAreTheSeedsWithFiftyFiveFiveDefault() {
+        compare(Machine.DEFAULT_PRESETS.length, 3);
+        compare(Machine.DEFAULT_PRESET.label, "55/5");
+        compare(Machine.DEFAULT_PRESET.workMin, 55);
+        compare(Machine.DEFAULT_PRESET.breakMin, 5);
+        compare(Machine.DEFAULT_PRESETS[2].label, "45/15");
+        verify(Machine.DEFAULT_PRESET === Machine.DEFAULT_PRESETS[0]);
     }
 
-    function test_slots_legacyThreeEntryArray_migratesToSixSlots() {
-        var r = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15}]');
-        compare(r.length, 6);
-        compare(r[0].label, "50/10");
-        compare(r[3], null);
-        compare(r[5], null);
+    function test_presets_validJsonArray_isKeptAndRelabelled() {
+        var r = Machine.normalizePresets(
+            '[{"workMin":30,"breakMin":6},{"label":"Deep Work","workMin":90,"breakMin":12},' +
+            '{"workMin":25,"breakMin":5,"largeBreakMin":15}]');
+        compare(r[0].label, "30/6");
+        compare(r[0].workMin, 30);
+        compare(r[0].breakMin, 6);
+        verify(r[0].largeBreakMin === undefined, "no explicit large: derived");
+        compare(r[1].label, "90/12");                 // legacy names migrate to the derived label
+        compare(r[2].largeBreakMin, 15);
     }
 
-    function test_slots_legacyDisplacedUserPresets_moveIntoUserSlots() {
-        // Pre-SPEC-002 editor let users delete built-ins, shifting customs into
-        // slots 0-2. Nothing user-made may vanish: built-ins return to 0-2 and
-        // the customs land in the user slots, capped at three.
-        var legacy = '[{"label":"Mine A","workMin":11,"breakMin":2},' +
-            '{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"Mine B","workMin":22,"breakMin":4},' +
-            '{"label":"Mine C","workMin":33,"breakMin":6},' +
-            '{"label":"Mine D","workMin":44,"breakMin":8},' +
-            '{"label":"Mine E","workMin":55,"breakMin":1}]';
-        var r = Machine.normalizePresetSlots(legacy);
-        compare(r[0].label, "50/10");
-        compare(r[1].label, "25/5");
-        compare(r[2].label, "45/15");
-        compare(r[3].label, "11/2");       // derived: "Mine A" was 11/2
-        compare(r[4].label, "22/4");       // derived: "Mine B" was 22/4
-        compare(r[5].label, "33/6");       // derived: "Mine C" was 33/6
+    function test_presets_garbageEntry_isReplacedBySeedAtItsIndex() {
+        var r = Machine.normalizePresets(
+            '[{"workMin":0,"breakMin":5},"nope",{"workMin":45,"breakMin":"x"}]');
+        compare(r[0].label, "55/5");                  // zero work minutes
+        compare(r[1].label, "25/5");                  // not an object
+        compare(r[2].label, "45/15");                 // broken break minutes
     }
 
-    function test_slots_junkUserEntries_becomeNulls() {
-        var r = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15},' +
-            '"junk",{"label":"ok","workMin":30,"breakMin":6},{"workMin":-5,"breakMin":3}]');
-        compare(r[3].label, "30/6"); // sane user entries compact into slots 3-5
-        compare(r[4], null);
-        compare(r[5], null);
-    }
-
-    function test_slots_mutatedMinutes_noLongerMatchBuiltin_movesToUserSlot() {
-        // A pre-SPEC-002 edited "50/11" is not the built-in anymore: the built-in
-        // is restored AND the user's variant survives as a user preset.
-        var r = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":51,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15}]');
-        compare(r[0].workMin, 50);
-        compare(r[3].label, "51/10");   // derived from the mutated minutes
-        compare(r[3].workMin, 51);
-    }
-
-    // --- Slice 16: derived preset labels (operator: no custom name field) ---
-
-    function test_slots_userLabels_areDerivedFromMinutes() {
-        // The label IS the minutes ("W/B"); stored names are ignored on read.
-        // Built-ins keep their canonical labels; legacy hand-named user entries
-        // ("Deep Work", "custom") migrate to the derived form.
-        var r = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15},' +
-            '{"label":"Deep Work","workMin":90,"breakMin":12},' +
-            '{"label":"custom","workMin":25,"breakMin":5}]');
-        compare(r[0].label, "50/10");
+    function test_presets_nonArray_andMissingEntries_yieldSeeds() {
+        var r = Machine.normalizePresets('[{"workMin":30,"breakMin":6}]');
+        compare(r.length, 3);
+        compare(r[0].label, "30/6");
         compare(r[1].label, "25/5");
         compare(r[2].label, "45/15");
-        compare(r[3].label, "90/12");
-        compare(r[4].label, "25/5");   // migrated
-        compare(r[3].workMin, 90);     // minutes themselves untouched
-        compare(r[4].workMin, 25);
+        var extra = Machine.normalizePresets([
+            { workMin: 40, breakMin: 4 }, { workMin: 41, breakMin: 4 },
+            { workMin: 42, breakMin: 4 }, { workMin: 43, breakMin: 4 }]);
+        compare(extra.length, 3);                     // never grows
+        compare(extra[2].label, "42/4");
     }
 
-    function test_slots_legacyBuiltinMinuteEntry_convergesOnNextWrite() {
-        // Pinned round-5 migration edge: a legacy hand-named entry whose
-        // MINUTES equal a Built-in ("custom" 25/5) survives every READ (dedup
-        // matches its raw stored label first) and displays as a visual
-        // duplicate of that Built-in tile — but it is NOT durable storage.
-        // The card's mutators write the RELABELED normalized view, whose
-        // entry is an exact Built-in match, so the next read after any card
-        // write drops it: storage converges, silently, one write after the
-        // migration. This pins the convergence so a future refactor cannot
-        // accidentally turn it into duplicate storage or eager read-loss.
-        var r = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15},' +
-            '{"label":"Deep Work","workMin":90,"breakMin":12},' +
-            '{"label":"custom","workMin":25,"breakMin":5}]');
-        compare(r[3].label, "90/12");      // filler occupies the first user slot
-        compare(r[4].label, "25/5");       // survives the read, relabeled
-        // Simulate any card mutation: it persists the relabeled view...
-        var echoed = JSON.stringify(r);
-        // ...and the next read converges: the Built-in identity is dropped.
-        var r2 = Machine.normalizePresetSlots(echoed);
-        compare(r2[4], null);
-        compare(r2[0].label, "50/10");     // the real Built-in stays canonical
+    function test_presets_largeBreakMin_keptOnlyWhenPositive() {
+        var r = Machine.normalizePresets([
+            { workMin: 30, breakMin: 5, largeBreakMin: 0 },
+            { workMin: 31, breakMin: 5, largeBreakMin: -4 },
+            { workMin: 32, breakMin: 5, largeBreakMin: 22 }]);
+        verify(r[0].largeBreakMin === undefined, "zero means derive");
+        verify(r[1].largeBreakMin === undefined, "negative means derive");
+        compare(r[2].largeBreakMin, 22);
+    }
+
+    function test_presets_duplicatesAreAllowed() {
+        var r = Machine.normalizePresets([
+            { workMin: 25, breakMin: 5 }, { workMin: 25, breakMin: 5 }, { workMin: 25, breakMin: 5 }]);
+        compare(r[0].label, "25/5");
+        compare(r[1].label, "25/5");
+        compare(r[2].label, "25/5");
     }
 
     function test_derivedLabel_returnsWorkOverBreak() {
         compare(Machine.derivedLabel(25, 5), "25/5");
-        compare(Machine.derivedLabel(50, 10), "50/10");
+        compare(Machine.derivedLabel(55, 5), "55/5");
         compare(Machine.derivedLabel(45, 15), "45/15");
         compare(Machine.derivedLabel(90, 12), "90/12");
     }
 
-    function test_derivedLabelCollision_minutesAloneEqualBuiltin() {
-        // The card's Built-in-collision refusal composes derivedLabel with
-        // builtinIndex: a user preset whose MINUTES equal a Built-in derives
-        // the Built-in's label and is indistinguishable from it. Different
-        // minutes derive a different label: never a false positive.
-        compare(Machine.builtinIndex({
-            label: Machine.derivedLabel(25, 5), workMin: 25, breakMin: 5 }), 1);
-        compare(Machine.builtinIndex({
-            label: Machine.derivedLabel(50, 10), workMin: 50, breakMin: 10 }), 0);
-        compare(Machine.builtinIndex({
-            label: Machine.derivedLabel(50, 11), workMin: 50, breakMin: 11 }), -1);
-    }
+    // --- Slice 17: normalized presets keep the explicit-large contract ---
+    // The card editor writes {workMin, breakMin} plus largeBreakMin only when
+    // >0. Regression: that exact shape must honor the auto rule vs the explicit
+    // override at the 4th (Large) break.
 
-    // --- Slice 17: UI-normalized presets keep the explicit-large contract ---
-    // The card editor writes {label, workMin, breakMin} plus largeBreakMin only
-    // when >0. Regression: that exact shape must honor the auto rule vs the
-    // explicit override at the 4th (Large) break.
-
-    function test_uiNormalizedPreset_omittedLargeBreak_usesAutoRule() {
-        var slots = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15},' +
-            '{"label":"40/4","workMin":40,"breakMin":4}]');
-        var st = Machine.handle(freshState(), { type: "startPreset", preset: slots[3] }, t0);
+    function test_normalizedPreset_omittedLargeBreak_usesAutoRule() {
+        var presets = Machine.normalizePresets(
+            '[{"workMin":55,"breakMin":5},{"workMin":25,"breakMin":5},{"workMin":40,"breakMin":4}]');
+        var st = Machine.handle(freshState(), { type: "startPreset", preset: presets[2] }, t0);
         compare(st.preset.label, "40/4");
         var when = t0;
         for (let i = 0; i < 3; i++) {
@@ -776,13 +810,11 @@ TestCase {
         compare(st.deadline, when + 40 * min + 20 * min);  // rule: break 4 → 20
     }
 
-    function test_uiNormalizedPreset_explicitLargeBreak_wins() {
-        var slots = Machine.normalizePresetSlots(
-            '[{"label":"50/10","workMin":50,"breakMin":10},' +
-            '{"label":"25/5","workMin":25,"breakMin":5},' +
-            '{"label":"45/15","workMin":45,"breakMin":15},' +
-            '{"label":"40/4","workMin":40,"breakMin":4,"largeBreakMin":45}]');
-        var st = Machine.handle(freshState(), { type: "startPreset", preset: slots[3] }, t0);
+    function test_normalizedPreset_explicitLargeBreak_wins() {
+        var presets = Machine.normalizePresets(
+            '[{"workMin":55,"breakMin":5},{"workMin":25,"breakMin":5},' +
+            '{"workMin":40,"breakMin":4,"largeBreakMin":45}]');
+        var st = Machine.handle(freshState(), { type: "startPreset", preset: presets[2] }, t0);
         var when = t0;
         for (let i = 0; i < 3; i++) {
             st = Machine.handle(st, { type: "tick" }, when + 40 * min);
@@ -795,6 +827,7 @@ TestCase {
         compare(st.largeBreak, true);
         compare(st.deadline, when + 40 * min + 45 * min);  // explicit 45 wins
     }
+
 
     // --- Slice 18: Presence, lock pause and auto-start (SPEC-003) ---
 
@@ -814,19 +847,20 @@ TestCase {
         compare(st.autoStartArmed, false);
         compare(st.paused, false);
         compare(st.pausedRemainingMs, 0);
-        compare(st.deskPausedRemainingMs, 0);
     }
 
-    function test_screenLocked_pausesRunningWork_andFreezesDesk() {
-        var st = Machine.handle(startDeskWork(), { type: "screenLocked" }, t0 + 10 * min);
+
+    function test_screenLocked_pausesRunningWork_andResetsTheDesk() {
+        var st = Machine.handle(start50x10(), { type: "screenLocked" }, t0 + 10 * min);
         compare(st.phase, "work");
         compare(st.locked, true);
         compare(st.presenceSince, 0);
         compare(st.paused, true);
         compare(st.pausedRemainingMs, 40 * min);
-        compare(st.deskPausedRemainingMs, 20 * min);
         compare(st.deadline, 0);
         compare(st.deskDeadline, 0);
+        compare(st.deskRemainingMs, 0);
+        compare(st.deskPosture, "sit");
         compare(st.effects.length, 0);
     }
 
@@ -836,16 +870,16 @@ TestCase {
         verify(again === locked, "a repeated lock observation must not clone state");
     }
 
-    function test_screenUnlocked_resumesWorkAndDeskFromFrozenTimes() {
-        var locked = Machine.handle(startDeskWork(), { type: "screenLocked" }, t0 + 10 * min);
+
+    function test_screenUnlocked_resumesWork_andDeskStartsAFullSittingPeriod() {
+        var locked = Machine.handle(start50x10(), { type: "screenLocked" }, t0 + 10 * min);
         var st = Machine.handle(locked, { type: "screenUnlocked" }, t0 + 40 * min);
         compare(st.locked, false);
         compare(st.presenceSince, t0 + 40 * min);
         compare(st.paused, false);
         compare(st.pausedRemainingMs, 0);
-        compare(st.deskPausedRemainingMs, 0);
         compare(st.deadline, t0 + 40 * min + 40 * min);
-        compare(st.deskDeadline, t0 + 40 * min + 20 * min);
+        compare(st.deskDeadline, t0 + 40 * min + 40 * min);  // a full sit period from the unlock
         compare(st.effects.length, 0);
     }
 
@@ -902,18 +936,19 @@ TestCase {
         compare(st.locked, true);
     }
 
-    function test_screenLocked_whileDeskDue_keepsPromptAndFreezesWork() {
-        var due = Machine.handle(startDeskWork(), { type: "tick" }, t0 + 31 * min);
+
+    function test_screenLocked_whileDeskDue_clearsThePrompt_andFreezesWork() {
+        var due = Machine.handle(start50x10(), { type: "tick" }, t0 + 40 * min);
         compare(due.deskDue, true);
-        var locked = Machine.handle(due, { type: "screenLocked" }, t0 + 32 * min);
+        var locked = Machine.handle(due, { type: "screenLocked" }, t0 + 41 * min);
         compare(locked.paused, true);
-        compare(locked.pausedRemainingMs, 18 * min);
-        compare(locked.deskDue, true);
-        compare(locked.deskPausedRemainingMs, 0);
+        compare(locked.pausedRemainingMs, 9 * min);
+        compare(locked.deskDue, false);
+        compare(locked.deskPosture, "sit");
         var st = Machine.handle(locked, { type: "screenUnlocked" }, t0 + 42 * min);
-        compare(st.deskDue, true);
-        compare(st.deskDeadline, 0);
-        compare(st.deadline, t0 + 42 * min + 18 * min);
+        compare(st.deskDue, false);
+        compare(st.deskDeadline, t0 + 42 * min + 40 * min);  // a fresh sit period
+        compare(st.deadline, t0 + 42 * min + 9 * min);
     }
 
     function presenceOpened(enabled, minutes) {
@@ -923,13 +958,13 @@ TestCase {
     function test_presenceTick_atWindow_startsDefault_andNotifiesOnce() {
         var st = Machine.handle(presenceOpened(true, 5), { type: "presenceTick" }, tUnlock + 5 * min);
         compare(st.phase, "work");
-        compare(st.preset.label, "50/10");
-        compare(st.deadline, tUnlock + 5 * min + 50 * min);
+        compare(st.preset.label, "55/5");
+        compare(st.deadline, tUnlock + 5 * min + 55 * min);
         compare(st.presenceSince, 0);
         compare(st.paused, false);
         compare(st.effects.length, 1);
         compare(st.effects[0].type, "notifyAutoStart");
-        compare(st.effects[0].preset, "50/10");
+        compare(st.effects[0].preset, "55/5");
         var chime = st.effects.some(function (e) { return e.type === "chime"; });
         compare(chime, false, "auto-start must never chime");
     }
@@ -943,7 +978,7 @@ TestCase {
     function test_presenceTick_aboveWindow_starts() {
         var st = Machine.handle(presenceOpened(true, 5), { type: "presenceTick" }, tUnlock + 6 * min);
         compare(st.phase, "work");
-        compare(st.preset.label, "50/10");
+        compare(st.preset.label, "55/5");
     }
 
     function test_presenceTick_usesDefaultPreset_andNotifiesItsLabel() {
@@ -956,22 +991,22 @@ TestCase {
         compare(st.effects[0].preset, "25/5");
     }
 
-    function test_presenceTick_missingStar_fallsBackToBuiltIn50x10() {
+    function test_presenceTick_missingStar_fallsBackToDefault55x5() {
         var st = presenceOpened(true, 5);
         st.defaultPreset = null;
         st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
         compare(st.phase, "work");
-        compare(st.preset.label, "50/10");
-        compare(st.effects[0].preset, "50/10");
+        compare(st.preset.label, "55/5");
+        compare(st.effects[0].preset, "55/5");
     }
 
-    function test_presenceTick_hostileStar_fallsBackToBuiltIn() {
+    function test_presenceTick_hostileStar_fallsBackToDefault55x5() {
         var st = presenceOpened(true, 5);
         st.defaultPreset = { label: "x", workMin: NaN, breakMin: -3 };
         st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
-        compare(st.preset.workMin, 50);
-        compare(st.preset.breakMin, 10);
-        compare(st.effects[0].preset, "50/10");
+        compare(st.preset.workMin, 55);
+        compare(st.preset.breakMin, 5);
+        compare(st.effects[0].preset, "55/5");
     }
 
     function test_presenceTick_effectCarriesDerivedLabel() {
@@ -987,7 +1022,8 @@ TestCase {
     function test_presenceTick_autoStartOff_neverStarts() {
         var st = Machine.handle(presenceOpened(false, 5), { type: "presenceTick" }, tUnlock + 60 * min);
         compare(st.phase, "idle");
-        compare(st.effects.length, 0);
+        // Only the Desk Clock chime (its period ended while idle); no auto-start.
+        compare(st.effects.map(function (e) { return e.type; }), ["chime"]);
     }
 
     function test_presenceTick_withoutPresenceWindow_neverStarts() {
@@ -1020,7 +1056,7 @@ TestCase {
         st = Machine.handle(st, { type: "screenUnlocked" }, tUnlock + 32 * min);
         st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 37 * min);
         compare(st.phase, "work");
-        compare(st.preset.label, "50/10");
+        compare(st.preset.label, "55/5");
     }
 
     function test_presenceTick_neverFiresFromWorkBreakOrWait() {
@@ -1085,47 +1121,49 @@ TestCase {
         });
     }
 
-    function test_presenceTick_withDeskDue_hidesStaleOverlay() {
-        // Defensive path: a restored idle state can still carry a due prompt.
+
+    function test_presenceTick_withDeskDue_keepsThePromptUp() {
+        // The Desk Clock is independent of the Pomodoro: a due prompt survives an auto-start.
         var st = autoState(true, 5);
         st.presenceSince = tUnlock;
         st.deskDue = true;
         st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
         compare(st.phase, "work");
-        compare(st.deskDue, false);
+        compare(st.deskDue, true);
         var types = st.effects.map(function (e) { return e.type; });
-        compare(types.indexOf("hideOverlay") >= 0, true);
+        compare(types.indexOf("hideOverlay"), -1);
         compare(types.indexOf("notifyAutoStart") >= 0, true);
         compare(types.indexOf("showOverlay"), -1);
         compare(types.indexOf("chime"), -1);
     }
 
-    function test_presenceTick_startsWorkWithDeskCountdownArmed() {
-        var st = autoState(true, 5);
-        st.deskEnabled = true;
-        st.deskMinutes = 30;
-        st.presenceSince = tUnlock;
+
+    function test_presenceTick_startingWorkLeavesTheDeskClockRunning() {
+        var st = Machine.tick(presenceOpened(true, 5), tUnlock + 1 * min);
+        compare(st.deskDeadline, tUnlock + 40 * min);   // counting from the unlock
         st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
         compare(st.phase, "work");
-        compare(st.deskDeadline, tUnlock + 5 * min + 30 * min);
+        compare(st.deskDeadline, tUnlock + 40 * min);   // not restarted by the work block
     }
 
     // --- Slice 19: a Paused Work Block ignores ticks and clears on transitions ---
 
-    function test_pausedTick_neitherExpiresWorkNorStepsDesk() {
-        var locked = Machine.handle(startDeskWork(), { type: "screenLocked" }, t0 + 10 * min);
-        // Far past the original work deadline and the desk deadline.
+
+    function test_pausedTick_neitherExpiresWorkNorRunsTheDesk() {
+        var locked = Machine.handle(start50x10(), { type: "screenLocked" }, t0 + 10 * min);
+        // Far past the original work deadline and the desk period.
         var st = Machine.tick(locked, t0 + 300 * min);
         compare(st.phase, "work");
         compare(st.paused, true);
         compare(st.deadline, 0);
         compare(st.deskDeadline, 0);
+        compare(st.deskDue, false);
         compare(st.pausedRemainingMs, 40 * min);
-        compare(st.deskPausedRemainingMs, 20 * min);
         compare(st.effects.length, 0);
         var types = st.effects.map(function (e) { return e.type; });
         compare(types.indexOf("showOverlay"), -1, "a paused block must not expire into a Break");
     }
+
 
     function test_pausedWork_restoredRaw_doesNotExpire_andResumesOnUnlock() {
         // Builds the exact raw state main.qml restores from a paused snapshot.
@@ -1134,11 +1172,13 @@ TestCase {
             preset: { label: "50/10", workMin: 50, breakMin: 10 },
             completedBlocks: 0, cycleLength: 4,
             pendingBreak: false, continueEnabled: false, largeBreak: false,
-            deskDeadline: 0, deskDue: false, deskEnabled: true, deskMinutes: 30,
+            deskEnabled: true, deskSitMinutes: 40, deskStandMinutes: 20,
+            deskPosture: "sit", deskDeadline: 0, deskRemainingMs: 0,
+            deskDue: false, deskUserPaused: false,
             defaultPreset: null,
             autoStartEnabled: true, autoStartMinutes: 5, autoStartArmed: false,
             presenceSince: 0, locked: true,
-            paused: true, pausedRemainingMs: 12 * min, deskPausedRemainingMs: 3 * min,
+            paused: true, pausedRemainingMs: 12 * min,
             effects: []
         });
         var st = Machine.tick(raw, t0 + 120 * min);
@@ -1149,7 +1189,7 @@ TestCase {
         st = Machine.handle(st, { type: "screenUnlocked" }, t0 + 120 * min);
         compare(st.paused, false);
         compare(st.deadline, t0 + 120 * min + 12 * min);
-        compare(st.deskDeadline, t0 + 120 * min + 3 * min);
+        compare(st.deskDeadline, t0 + 120 * min + 40 * min);
     }
 
     function test_disable_clearsPauseFieldsAndDisarms() {
@@ -1158,7 +1198,6 @@ TestCase {
         compare(st.phase, "disabled");
         compare(st.paused, false);
         compare(st.pausedRemainingMs, 0);
-        compare(st.deskPausedRemainingMs, 0);
         compare(st.autoStartArmed, false);
     }
 
@@ -1167,22 +1206,22 @@ TestCase {
         st.presenceSince = t0 - 10 * min;
         st.paused = true;
         st.pausedRemainingMs = 5 * min;
-        st.deskPausedRemainingMs = 2 * min;
         st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, t0);
         compare(st.phase, "work");
         compare(st.paused, false);
         compare(st.pausedRemainingMs, 0);
-        compare(st.deskPausedRemainingMs, 0);
         compare(st.presenceSince, 0);
     }
 
+
     function test_screenLocked_withDeskOff_freezesWorkOnly() {
-        var st = Machine.handle(start50x10(), { type: "screenLocked" }, t0 + 10 * min);
+        var off = Machine.tick(withFields(start50x10(), { deskEnabled: false }), t0 + min);
+        var st = Machine.handle(off, { type: "screenLocked" }, t0 + 10 * min);
         compare(st.pausedRemainingMs, 40 * min);
-        compare(st.deskPausedRemainingMs, 0);
+        compare(st.deskDeadline, 0);
         st = Machine.handle(st, { type: "screenUnlocked" }, t0 + 30 * min);
         compare(st.deadline, t0 + 30 * min + 40 * min);
-        compare(st.deskDeadline, 0);
+        compare(st.deskDeadline, 0);                  // the off Desk Clock stays off
     }
 
     // --- Slice 20: paused edge cases found in review ---
@@ -1209,22 +1248,22 @@ TestCase {
     }
 
     function test_startBreakNow_whilePaused_isRefused() {
-        var locked = Machine.handle(startDeskWork(), { type: "screenLocked" }, t0 + 10 * min);
+        var locked = Machine.handle(start50x10(), { type: "screenLocked" }, t0 + 10 * min);
         var st = Machine.handle(locked, { type: "startBreakNow" }, t0 + 12 * min);
         verify(st === locked, "a paused block must refuse Start break now");
     }
 
-    function test_screenLocked_atDeskDeadline_preservesDuePrompt() {
-        // Locking exactly at the desk deadline, before the next tick, must not
-        // turn the already-due prompt into a fresh full interval on unlock.
-        var locked = Machine.handle(startDeskWork(), { type: "screenLocked" }, t0 + 30 * min);
+
+    function test_screenLocked_atDeskDeadline_resetsTheDeskClock() {
+        // Locking exactly at the desk deadline: the lock resets the Desk Clock, so
+        // the unlock starts a fresh full sit period (no stale due prompt).
+        var locked = Machine.handle(start50x10(), { type: "screenLocked" }, t0 + 40 * min);
         compare(locked.paused, true);
-        var resumed = Machine.handle(locked, { type: "screenUnlocked" }, t0 + 40 * min);
-        var due = Machine.tick(resumed, t0 + 40 * min + 1);
-        compare(due.deskDue, true);
-        var types = due.effects.map(function (e) { return e.type; });
-        verify(types.indexOf("showDeskOverlay") >= 0,
-               "an already-due desk prompt must fire after resume, got " + types);
+        compare(locked.deskDue, false);
+        var resumed = Machine.handle(locked, { type: "screenUnlocked" }, t0 + 41 * min);
+        compare(resumed.deskDeadline, t0 + 41 * min + 40 * min);
+        var later = Machine.tick(resumed, t0 + 50 * min);
+        compare(later.deskDue, false);
     }
 
     function test_screenLocked_afterAvailabilityLoss_stillArmsDisabled() {
@@ -1311,7 +1350,7 @@ TestCase {
                                 { type: "screenUnlocked" }, atLocal(dayAnchor, 8, 55));
         st = Machine.handle(st, { type: "presenceTick" }, fire);
         compare(st.phase, "work");
-        compare(st.deadline, fire + 50 * min);
+        compare(st.deadline, fire + 55 * min);
         compare(st.presenceSince, 0);
         compare(st.effects.length, 1);
         compare(st.effects[0].type, "notifyAutoStart");
@@ -1330,7 +1369,7 @@ TestCase {
         var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
         st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 9, 0));
         compare(st.phase, "work");
-        compare(st.deadline, atLocal(nextDay, 9, 0) + 50 * min);
+        compare(st.deadline, atLocal(nextDay, 9, 0) + 55 * min);
     }
 
     function test_presenceTick_blockStartedBefore1700_runsFullLength() {
@@ -1341,10 +1380,10 @@ TestCase {
                                 { type: "screenUnlocked" }, atLocal(dayAnchor, 16, 50));
         st = Machine.handle(st, { type: "presenceTick" }, fire);
         compare(st.phase, "work");
-        compare(st.deadline, fire + 50 * min);
+        compare(st.deadline, fire + 55 * min);
         st = Machine.handle(st, { type: "tick" }, atLocal(dayAnchor, 17, 30));
         compare(st.phase, "work");
-        compare(st.deadline, fire + 50 * min);   // untouched, still running
+        compare(st.deadline, fire + 55 * min);   // untouched, still running
     }
 
     function test_presenceTick_reArmedDisabled_outsideHoursDoesNothing_firesNextMorning() {
@@ -1361,7 +1400,7 @@ TestCase {
         var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
         st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 9, 0));
         compare(st.phase, "work");
-        compare(st.deadline, atLocal(nextDay, 9, 0) + 50 * min);
+        compare(st.deadline, atLocal(nextDay, 9, 0) + 55 * min);
     }
 
     function test_presenceTick_saturdayMorning_fires() {
@@ -1372,7 +1411,7 @@ TestCase {
                                 { type: "screenUnlocked" }, atLocal(satAnchor, 9, 55));
         st = Machine.handle(st, { type: "presenceTick" }, fire);
         compare(st.phase, "work");
-        compare(st.deadline, fire + 50 * min);
+        compare(st.deadline, fire + 55 * min);
     }
 
     function test_startPreset_outsideHours_stillEntersWork() {
@@ -1412,8 +1451,6 @@ TestCase {
         compare(st.phaseStartedAt, 0);
         compare(st.pendingBreak, false);
         compare(st.continueEnabled, false);
-        compare(st.deskDeadline, 0);
-        compare(st.deskDue, false);
         compare(st.paused, false);
         compare(st.pausedRemainingMs, 0);
     }
@@ -1437,7 +1474,7 @@ TestCase {
         // 17:00 is exclusive: a block ending at 17:00 sharp crossed it.
         var st = tickAt(startedAt(16, 10), 17, 0);
         compare(st.phase, "idle");
-        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]); // desk chime first
     }
 
     function test_eod_workEndingJustBefore1700_startsBreak_thenBreakStops() {
@@ -1506,7 +1543,7 @@ TestCase {
     function test_eod_sleepCascade_workCrossed_goesStraightToIdle() {
         var st = tickAt(startedAt(16, 30), 23, 0);
         assertIdleClean(st);
-        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]); // desk chime first
     }
 
     function test_eod_sleepCascade_noCrossing_isUnchanged() {
@@ -1554,7 +1591,7 @@ TestCase {
         var st = startedAt(16, 30);
         var early = Machine.handle(st, { type: "startBreakNow" }, localAt(16, 40));
         compare(early.phase, "break", "before 17:00 it is an ordinary early break");
-        var late = Machine.handle(st, { type: "startBreakNow" }, localAt(17, 10));
+        var late = Machine.handle(st, { type: "startBreakNow" }, localAt(17, 5));
         assertIdleClean(late);
         compare(effectTypes(late), ["chime", "notifyEndOfDay"]);
     }
@@ -1604,14 +1641,18 @@ TestCase {
         compare(tickAt(ok, 17, 20).phase, "idle");
     }
 
-    function test_eod_dueDeskPromptIsDismissedAtWorkEnd() {
-        var st = startedAt(16, 30);
-        st.deskEnabled = true;
-        st.deskDue = true;
-        st = tickAt(st, 17, 20);
+
+    function test_eod_dueDeskPromptSurvivesTheDayEnd() {
+        // SPEC-006: the day's end does not touch the Desk Clock. The prompt that
+        // came due inside the block stays up until acknowledged, and the Desk Clock
+        // keeps counting in idle.
+        var st = tickAt(startedAt(16, 30), 17, 20);
         compare(st.phase, "idle");
-        compare(st.deskDue, false);
-        compare(effectTypes(st), ["hideOverlay", "chime", "notifyEndOfDay"]);
+        compare(st.deskDue, true);
+        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]);
+        var acked = Machine.handle(st, { type: "deskAck" }, localAt(17, 21));
+        compare(acked.deskPosture, "stand");
+        compare(acked.deskDeadline, localAt(17, 21) + 20 * min);
     }
 
     function test_eod_afterStop_manualStartWorksNormally() {
@@ -1627,5 +1668,166 @@ TestCase {
         compare(st.phaseStartedAt, 0);
         st = Machine.handle(st, { type: "enable" }, localAt(16, 50));
         compare(st.phaseStartedAt, localAt(16, 50));
+    }
+
+    // --- SPEC-006 Part A: the Cycle resets every calendar day ---
+
+    function yesterdayKey() {
+        return Machine.dayKey(t0 - 24 * 60 * min);
+    }
+
+    function test_cycle_initialStateHasUnknownDay() {
+        compare(freshState().cycleDay, "");
+    }
+
+    function test_cycle_breakOnANewDay_isBreakOne_neverLarge() {
+        // Yesterday ended on the 3rd break; the 4th block of today must not be Large.
+        var raw = Machine.decorate({
+            phase: "work", deadline: t0 + 50 * min,
+            preset: { label: "50/10", workMin: 50, breakMin: 10 },
+            completedBlocks: 3, cycleLength: 4, cycleDay: yesterdayKey(),
+            pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
+        });
+        var st = Machine.tick(raw, t0 + 50 * min);
+        compare(st.phase, "break");
+        compare(st.completedBlocks, 1);
+        compare(st.largeBreak, false);
+        compare(st.deadline, t0 + 60 * min);       // the normal 10-min break
+        compare(st.cycleDay, Machine.dayKey(t0));
+    }
+
+    function test_cycle_sameDay_keepsCountingToLarge() {
+        var raw = Machine.decorate({
+            phase: "work", deadline: t0 + 50 * min,
+            preset: { label: "50/10", workMin: 50, breakMin: 10 },
+            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.dayKey(t0),
+            pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
+        });
+        var st = Machine.tick(raw, t0 + 50 * min);
+        compare(st.completedBlocks, 4);
+        compare(st.largeBreak, true);
+    }
+
+    function test_cycle_legacySnapshotWithoutCycleDay_resetsOnItsNextBreak() {
+        var raw = Machine.decorate({
+            phase: "work", deadline: t0 + 50 * min,
+            preset: { label: "50/10", workMin: 50, breakMin: 10 },
+            completedBlocks: 3, cycleLength: 4,
+            pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
+        });
+        var st = Machine.tick(raw, t0 + 50 * min);
+        compare(st.completedBlocks, 1);
+        compare(st.largeBreak, false);
+        compare(st.cycleDay, Machine.dayKey(t0));
+    }
+
+    function test_cycle_firstBreakOfTheDay_recordsTheDay() {
+        var st = Machine.handle(start50x10(), { type: "tick" }, t0 + 50 * min + 1);
+        compare(st.completedBlocks, 1);
+        compare(st.cycleDay, Machine.dayKey(t0));
+    }
+
+    function test_cycle_delayFromBreak_unCountsButKeepsTheDay() {
+        var delayed = Machine.handle(startBreak(), { type: "delayBreak" }, t0 + 52 * min);
+        compare(delayed.completedBlocks, 0);
+        compare(delayed.cycleDay, Machine.dayKey(t0));
+    }
+
+    function test_cycleInfo_freshDay_blockOneWithLargeFarAway() {
+        var info = Machine.cycleInfo(freshState(), t0);
+        compare(info.blockNo, 1);
+        compare(info.cycleLength, 4);
+        compare(info.largeNext, false);
+    }
+
+    function test_cycleInfo_runningBlockFour_isLargeNext() {
+        var raw = Machine.decorate({
+            phase: "work", deadline: t0 + 50 * min,
+            preset: { label: "50/10", workMin: 50, breakMin: 10 },
+            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.dayKey(t0),
+            pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
+        });
+        var info = Machine.cycleInfo(raw, t0 + min);
+        compare(info.blockNo, 4);
+        compare(info.largeNext, true);
+    }
+
+    function test_cycleInfo_duringBreak_isTheBlockThatJustFinished() {
+        var brk = startBreak();   // break after block 1
+        var info = Machine.cycleInfo(brk, t0 + 52 * min);
+        compare(info.blockNo, 1);
+        compare(info.largeNext, false);
+    }
+
+    function test_cycleInfo_newDay_countsFromZero() {
+        var raw = Machine.decorate({
+            phase: "idle", deadline: 0, preset: null,
+            completedBlocks: 3, cycleLength: 4, cycleDay: yesterdayKey(),
+            effects: []
+        });
+        var info = Machine.cycleInfo(raw, t0);
+        compare(info.blockNo, 1);
+        compare(info.largeNext, false);
+    }
+
+    function test_cycleInfo_hostileCycleLength_fallsBackToFour() {
+        var info = Machine.cycleInfo(Machine.decorate({
+            phase: "idle", completedBlocks: 0, cycleDay: "", cycleLength: NaN, effects: []
+        }), t0);
+        compare(info.cycleLength, 4);
+    }
+
+    // --- SPEC-006 Part B: restore shapes (raw states, no handle()) ---
+
+    function test_desk_rawStateWithoutDeskFields_startsSittingOnFirstSync() {
+        var raw = Machine.decorate({
+            phase: "idle", deadline: 0, preset: null, completedBlocks: 0, cycleLength: 4,
+            deskEnabled: true, effects: []
+        });
+        var st = Machine.tick(raw, t0 + 10 * min);
+        compare(st.deskPosture, "sit");
+        compare(st.deskDeadline, t0 + 10 * min + 40 * min);
+        compare(st.deskRemainingMs, 0);
+    }
+
+    function test_desk_rawGarbageFields_areSanitized() {
+        var raw = Machine.decorate({
+            phase: "idle", deadline: 0, preset: null, completedBlocks: 0, cycleLength: 4,
+            deskEnabled: true, deskPosture: "lying", deskDeadline: "soon",
+            deskRemainingMs: -5, deskDue: "yes", effects: []
+        });
+        var st = Machine.tick(raw, t0);
+        compare(st.deskPosture, "sit");
+        compare(st.deskDue, false);
+        compare(st.deskDeadline, t0 + 40 * min);
+    }
+
+    function test_desk_restoredDue_promptSurvivesWithoutRechime_thenAcks() {
+        var raw = Machine.decorate({
+            phase: "idle", deadline: 0, preset: null, completedBlocks: 0, cycleLength: 4,
+            deskEnabled: true, deskPosture: "sit", deskDeadline: 0, deskRemainingMs: 0,
+            deskDue: true, deskUserPaused: false, effects: []
+        });
+        var st = Machine.tick(raw, t0 + 45 * min);
+        compare(st.deskDue, true);
+        compare(st.effects.length, 0);
+        var acked = Machine.handle(st, { type: "deskAck" }, t0 + 46 * min);
+        compare(acked.deskPosture, "stand");
+        compare(acked.deskDeadline, t0 + 66 * min);
+    }
+
+    function test_desk_restoredUserPause_isKept_andFreezesTheClock() {
+        var raw = Machine.decorate({
+            phase: "work", deadline: t0 + 50 * min,
+            preset: { label: "50/10", workMin: 50, breakMin: 10 },
+            completedBlocks: 0, cycleLength: 4, cycleDay: "",
+            deskEnabled: true, deskPosture: "sit", deskDeadline: 0, deskRemainingMs: 0,
+            deskDue: false, deskUserPaused: true, effects: []
+        });
+        var st = Machine.tick(raw, t0 + 10 * min);
+        compare(st.deskUserPaused, true);
+        compare(st.deskDeadline, 0);
+        compare(st.deskRemainingMs, 0);            // paused: a full period waits, nothing counts
+        compare(Machine.deskInfo(st, t0 + 10 * min).running, false);
     }
 }

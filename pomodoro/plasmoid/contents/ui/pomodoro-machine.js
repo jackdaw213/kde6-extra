@@ -14,7 +14,9 @@ function largeBreakMinutes(breakMin) {
 
 var CYCLE_LENGTH_DEFAULT = 4; // three normal breaks, then a large one
 
-var DESK_MINUTES_DEFAULT = 30; // Desk Reminder interval when the host supplies garbage
+// Desk Clock (SPEC-006): sit/stand period lengths when the host supplies garbage.
+var DESK_SIT_MINUTES_DEFAULT = 40;
+var DESK_STAND_MINUTES_DEFAULT = 20;
 var AUTO_START_MINUTES_DEFAULT = 5; // Presence window when the host supplies garbage
 
 // Working hours (SPEC-004): the fixed daily span during which Auto-start may
@@ -26,13 +28,15 @@ var WORKING_HOURS_END_MIN = 17 * 60;   // 1020 — 17:00 local, exclusive
 // (WORKING_HOURS_END_MIN) is the day's last — when it ends the machine goes to
 // idle instead of starting the next phase.
 
-// Canonical Built-in presets — always occupy slots 0-2 of the six-slot preset
-// storage (SPEC-002); a lost or garbled slot is re-seeded from here.
-var BUILTIN_SLOTS = [
-    { label: "50/10", workMin: 50, breakMin: 10 },
+// Work-block presets (SPEC-006): exactly three slots, all editable, no add or
+// delete. These are the seeds: a garbage stored entry is replaced by the seed at
+// its index. DEFAULT_PRESET is the star default (55/5).
+var DEFAULT_PRESETS = [
+    { label: "55/5", workMin: 55, breakMin: 5 },
     { label: "25/5", workMin: 25, breakMin: 5 },
     { label: "45/15", workMin: 45, breakMin: 15 }
 ];
+var DEFAULT_PRESET = DEFAULT_PRESETS[0];
 
 // Hostile-value guards: config JSON is user-editable and presets arrive from
 // both the editor and (raw) from restored snapshots. A garbage minute value
@@ -43,9 +47,7 @@ function saneMinutes(v, fallback) {
 }
 
 // UI naming contract: a preset's label IS its minutes ("W/B") — there is no
-// custom name field anywhere. Built-ins keep their canonical labels; user
-// presets are always relabeled through this, so the grid/star picker/rows all
-// show the same minutes-derived identity with zero extra UI work.
+// custom name field anywhere, so every preset shows its minutes-derived identity.
 function derivedLabel(workMin, breakMin) {
     return saneMinutes(workMin, 0) + "/" + saneMinutes(breakMin, 0);
 }
@@ -70,43 +72,12 @@ function saneCycleLength(v) {
     return (isFinite(n) && n >= 1) ? n : CYCLE_LENGTH_DEFAULT;
 }
 
-// True when p is a preset object worth keeping: a real label and sane minutes.
-function isSanePreset(p) {
-    return !!(p && typeof p === "object"
-        && typeof p.label === "string" && p.label.length > 0
-        && saneMinutes(p.workMin, 0) > 0
-        && saneMinutes(p.breakMin, 0) > 0);
-}
-
-// Slot index of the canonical Built-in equal to p, or -1. Equality is exact on
-// label and minutes: a renamed or re-tuned entry is a user preset, not the built-in.
-// Public: the card's editor reuses this to refuse writes that locked storage
-// would silently drop.
-function builtinIndex(p) {
-    for (var i = 0; i < BUILTIN_SLOTS.length; i++) {
-        var b = BUILTIN_SLOTS[i];
-        if (p.label === b.label
-            && saneMinutes(p.workMin, 0) === b.workMin
-            && saneMinutes(p.breakMin, 0) === b.breakMin)
-            return i;
-    }
-    return -1;
-}
-
-// Normalizes the stored presets into the fixed six-slot shape (SPEC-002):
-// slots 0-2 are always the seeded Built-ins (re-seeded when a hand-edited or
-// legacy config lost them), slots 3-5 are user presets or null when empty.
-// Accepts a JSON string (config form) or an array. User presets are compacted
-// into slots 3-5 in document order (card-written JSON is already contiguous,
-// so that form is a fixed point); pre-SPEC-002 arrays could hold user presets
-// in slots 0-2 (deleting a built-in shifted customs up) — those survive by the
-// same compaction, capped at three, extras dropped, since the grid never grows.
-// User-slot labels are FORCED to derivedLabel(workMin, breakMin) on every read:
-// legacy hand-named entries ("custom", "Deep Work", …) migrate to the derived
-// form, which is the preset's only identity under the no-name-field contract.
-// (The exact-Built-in drop runs BEFORE the relabel, so a stored entry that
-// matches a Built-in lock-seed canonically and is never duplicated.)
-function normalizePresetSlots(raw) {
+// Normalizes the stored work presets into exactly three sane entries (SPEC-006).
+// Accepts a JSON string (config form) or an array; anything else yields the
+// three seeds. An entry is garbage when it is not an object or its work or break
+// minutes are not positive; garbage at index i becomes a copy of DEFAULT_PRESETS[i].
+// Every entry's label is derivedLabel(workMin, breakMin). Duplicates are allowed.
+function normalizePresets(raw) {
     var arr = null;
     try {
         var v = typeof raw === "string" ? JSON.parse(raw || "null") : raw;
@@ -115,25 +86,62 @@ function normalizePresetSlots(raw) {
     } catch (e) {
         arr = null;
     }
-    var users = [];
-    if (arr) {
-        arr.forEach(function (p) {
-            if (!isSanePreset(p))
-                return;
-            // Exact built-in matches are locked storage: they re-seed canonically
-            // and are never duplicated into the user slots.
-            if (builtinIndex(p) >= 0)
-                return;
-            if (users.length < 3)
-                users.push(Object.assign({}, p, { label: derivedLabel(p.workMin, p.breakMin) }));
-        });
-    }
     var out = [];
-    for (var b = 0; b < 3; b++)
-        out.push(Object.assign({}, BUILTIN_SLOTS[b]));
-    for (var u = 0; u < 3; u++)
-        out.push(users[u] || null);
+    for (var i = 0; i < DEFAULT_PRESETS.length; i++) {
+        var p = arr ? arr[i] : null;
+        var garbage = !p || typeof p !== "object"
+            || saneMinutes(p.workMin, 0) <= 0
+            || saneMinutes(p.breakMin, 0) <= 0;
+        if (garbage) {
+            out.push(Object.assign({}, DEFAULT_PRESETS[i]));
+            continue;
+        }
+        var entry = {
+            label: derivedLabel(p.workMin, p.breakMin),
+            workMin: saneMinutes(p.workMin, 0),
+            breakMin: saneMinutes(p.breakMin, 0)
+        };
+        var large = saneMinutes(p.largeBreakMin, 0);
+        if (large > 0)
+            entry.largeBreakMin = large;
+        out.push(entry);
+    }
     return out;
+}
+
+// Local calendar date key "YYYY-MM-DD" of an epoch-ms instant (SPEC-006 Part A).
+function pad2(n) {
+    return (n < 10 ? "0" : "") + n;
+}
+
+function dayKey(ms) {
+    var d = new Date(ms);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+}
+
+// The Cycle as the popup shows it (SPEC-006 Part A). blockNo is the Work Block
+// that is running or runs next today: today's effective completed count + 1,
+// where the count is 0 when cycleDay is not today. During a Break it is the
+// block that just finished (today's completedBlocks). largeNext: the Break
+// after blockNo is Large.
+function cycleInfo(state, now) {
+    var done = Number(state.completedBlocks);
+    var today = (state.cycleDay === dayKey(now) && isFinite(done) && done > 0)
+        ? Math.floor(done)
+        : 0;
+    var cycleLength = saneCycleLength(state.cycleLength);
+    var blockNo = state.phase === "break" ? today : today + 1;
+    return {
+        blockNo: blockNo,
+        cycleLength: cycleLength,
+        largeNext: blockNo > 0 && blockNo % cycleLength === 0
+    };
+}
+
+// A non-negative finite epoch-ms or duration value; anything else reads as 0.
+function nonNegativeMs(v) {
+    var n = Number(v);
+    return (isFinite(n) && n > 0) ? n : 0;
 }
 
 function initialState() {
@@ -142,6 +150,9 @@ function initialState() {
         deadline: 0,
         preset: null,
         completedBlocks: 0,   // counts Work Blocks whose break actually started
+        // Local date key ("YYYY-MM-DD") of the last counted Break; "" = unknown.
+        // A Break on another day restarts the Cycle count (SPEC-006 Part A).
+        cycleDay: "",
         cycleLength: CYCLE_LENGTH_DEFAULT,
         pendingBreak: false,  // true while working through a delayed break
         // Epoch ms the current Work/Break phase began (SPEC-005); 0 = unknown
@@ -149,13 +160,18 @@ function initialState() {
         phaseStartedAt: 0,
         continueEnabled: false,
         largeBreak: false,
-        // Desk Reminder (SPEC-002): independent auxiliary countdown. Host-supplied
-        // config rides the state like cycleLength; deskDeadline is epoch ms with
-        // 0 = not armed, deskDue = the prompt is up awaiting acknowledgement.
+        // Desk Clock (SPEC-006): an independent sit/stand posture clock. Config
+        // rides the state like cycleLength; deskDeadline is epoch ms while the
+        // clock runs (0 while frozen), deskRemainingMs the frozen time (0 = a
+        // full period of the current posture), deskDue the switch prompt.
+        deskEnabled: true,
+        deskSitMinutes: DESK_SIT_MINUTES_DEFAULT,
+        deskStandMinutes: DESK_STAND_MINUTES_DEFAULT,
+        deskPosture: "sit",
         deskDeadline: 0,
+        deskRemainingMs: 0,
         deskDue: false,
-        deskEnabled: false,
-        deskMinutes: DESK_MINUTES_DEFAULT,
+        deskUserPaused: false,  // the operator's meeting pause (persisted)
         defaultPreset: null,  // host-resolved star preset; null = built-in default
         // Presence (SPEC-003): host-supplied config, machine-owned window/pause.
         // presenceSince 0 = no window; only the lock/unlock intents touch it.
@@ -166,7 +182,6 @@ function initialState() {
         locked: false,
         paused: false,
         pausedRemainingMs: 0,
-        deskPausedRemainingMs: 0,
         effects: []
     });
 }
@@ -176,7 +191,26 @@ function decorate(st) {
     return st;
 }
 
+// Every intent's result passes through deskSync: no intent carries desk code of
+// its own. The Desk Clock counts up to `now` before a non-tick intent applies, so
+// a period that ended before the intent is due (its chime kept), not frozen at
+// 1 ms. A tick syncs the clock at each phase boundary itself. An intent that
+// changes nothing returns the same state object, which the host treats as
+// "nothing happened".
 function handle(state, intent, now) {
+    if (intent.type === "tick")
+        return tick(state, now);
+    var pre = deskSync(state, now);
+    var before = state.effects || [];
+    var raised = (pre.effects || []).slice(before.length); // desk chimes of this call
+    var next = applyIntent(pre, intent, now);
+    if (next === pre)
+        return pre === state ? state : withEffects(pre, raised);
+    var out = deskSync(next, now);
+    return raised.length === 0 ? out : withEffects(out, raised.concat(out.effects));
+}
+
+function applyIntent(state, intent, now) {
     switch (intent.type) {
     case "startPreset":
         // Presets start a fresh Work Block: allowed from any non-timing state
@@ -212,30 +246,46 @@ function handle(state, intent, now) {
             return endOfDayFromWork(state);
         return enterBreak(state, now);
     case "deskAck":
-        // "Done — I switched": dismiss the Desk Overlay and start a fresh posture
-        // interval — but only while work keeps running; otherwise nothing to arm.
+        // "Done — I switched": the prompt is answered and the other posture
+        // starts; deskSync starts its period while the clock runs.
         if (state.deskDue !== true)
             return state;
         var acked = Object.assign({}, state);
         acked.deskDue = false;
-        acked.deskDeadline = (acked.phase === "work" && acked.deskEnabled === true)
-            ? now + saneMinutes(acked.deskMinutes, DESK_MINUTES_DEFAULT) * MIN
-            : 0;
-        return withEffects(acked, [{ type: "hideOverlay" }]);
+        acked.deskPosture = state.deskPosture === "stand" ? "sit" : "stand";
+        acked.deskDeadline = 0;
+        acked.deskRemainingMs = 0;
+        acked.effects = [];
+        return decorate(acked);
+    case "deskPause":
+        // Meeting pause: deskSync freezes the clock and keeps its remaining time.
+        // A due prompt is withdrawn (no prompt during a meeting); the posture stays.
+        if (state.deskUserPaused === true && state.deskDue !== true)
+            return state;
+        var pausedDesk = Object.assign({}, state);
+        pausedDesk.deskUserPaused = true;
+        pausedDesk.deskDue = false;
+        pausedDesk.effects = [];
+        return decorate(pausedDesk);
+    case "deskResume":
+        if (state.deskUserPaused !== true)
+            return state;
+        var resumedDesk = Object.assign({}, state);
+        resumedDesk.deskUserPaused = false;
+        resumedDesk.effects = [];
+        return decorate(resumedDesk);
     case "disable":
         if (state.phase === "disabled")
             return state;
-        // hideOverlay for any overlay that could be up: break/wait content, or
-        // defensively the desk prompt (unreachable via the fullscreen UI, but the
-        // machine must not assume the UI).
-        var hid = (state.phase === "break" || state.phase === "wait" || state.deskDue)
+        // The overlay can only be up for break/wait content. The Desk Clock keeps
+        // running in Disabled, and a due prompt stays until it is acknowledged.
+        var hid = (state.phase === "break" || state.phase === "wait")
             ? [{ type: "hideOverlay" }] : [];
         return withEffects(disable(state), hid);
     case "enable":
         if (state.phase !== "disabled")
             return state;
-        // SPEC-002: the Default Preset is chosen in the card (any of the six
-        // slots); the host resolves the config index and supplies the preset —
+        // SPEC-002/006: the host resolves the star preset (one of three slots);
         // null/garbage falls back to the built-in default via normalization.
         return enterWork(state, state.defaultPreset || DEFAULT_PRESET, now, []);
     case "screenLocked":
@@ -252,9 +302,13 @@ function handle(state, intent, now) {
 }
 
 // Screen lock pauses only a running, unpaused Work Block: its remaining work
-// and desk times are frozen and both deadlines stop (SPEC-003 / ADR-0003).
+// time is frozen and its deadline stops (SPEC-003 / ADR-0003).
 // A Break keeps its wall-clock deadline; the wait has none to keep.
 function screenLocked(state, now) {
+    return deskOnLock(lockWork(state, now));
+}
+
+function lockWork(state, now) {
     // A Disabled phase arms from a real lock even when an earlier source outage
     // already marked the machine locked. Do this before the identity guard, or
     // the first real lock after the outage would never re-arm Auto-start.
@@ -283,16 +337,23 @@ function screenLocked(state, now) {
     if (st.phase === "work" && st.paused !== true && st.deadline > now) {
         st.paused = true;
         st.pausedRemainingMs = Math.max(0, st.deadline - now);
-        // A due desk prompt has already stopped its countdown; keep the prompt
-        // and freeze nothing for it. A deadline reached at the lock instant but
-        // not yet observed by a tick freezes as 1 ms, so the prompt still fires
-        // on the first resume tick instead of becoming a fresh full interval.
-        st.deskPausedRemainingMs = (st.deskDue === true || st.deskEnabled !== true || !st.deskDeadline)
-            ? 0
-            : Math.max(1, st.deskDeadline - now);
         st.deadline = 0;
-        st.deskDeadline = 0;
     }
+    return decorate(st);
+}
+
+// Locking resets the Desk Clock to a fresh sitting period (operator choice),
+// whether or not a Work Block was running: the posture returns to "sit" and any
+// prompt or frozen time is dropped. Identity when it is already reset.
+function deskOnLock(state) {
+    if (state.deskPosture === "sit" && state.deskDue !== true
+        && !state.deskDeadline && !state.deskRemainingMs)
+        return state;
+    var st = Object.assign({}, state);
+    st.deskPosture = "sit";
+    st.deskDue = false;
+    st.deskDeadline = 0;
+    st.deskRemainingMs = 0;
     return decorate(st);
 }
 
@@ -339,12 +400,8 @@ function presenceTick(state, now) {
     if (!inWorkingHours(now))
         return state;
     var preset = normalizePreset(state.defaultPreset || DEFAULT_PRESET);
-    var effects = [];
-    // Defensive: a restored idle state can still carry a due desk prompt.
-    if (state.deskDue === true)
-        effects.push({ type: "hideOverlay" });
-    effects.push({ type: "notifyAutoStart",
-                   preset: derivedLabel(preset.workMin, preset.breakMin) });
+    var effects = [{ type: "notifyAutoStart",
+                     preset: derivedLabel(preset.workMin, preset.breakMin) }];
     return enterWork(state, preset, now, effects);
 }
 
@@ -362,7 +419,7 @@ function presenceUnavailable(state) {
 }
 
 // Unlock opens a fresh Presence window and resumes a Paused Work Block from the
-// frozen remaining times. Repeated observations are identity no-ops (a monitor
+// frozen remaining time. Repeated observations are identity no-ops (a monitor
 // poll must never restart the window); the first observation after a restore is
 // the one that opens it.
 function screenUnlocked(state, now) {
@@ -373,21 +430,12 @@ function screenUnlocked(state, now) {
     st.presenceSince = now;
     st.effects = [];
     if (st.phase === "work" && st.paused === true) {
-        var deskRemaining = (st.deskPausedRemainingMs > 0)
-            ? st.deskPausedRemainingMs
-            : saneMinutes(st.deskMinutes, DESK_MINUTES_DEFAULT) * MIN;
         st.paused = false;
         // The resumed block is a fresh phase for the end-of-day rule (SPEC-005):
         // only what runs from the resume instant can cross 17:00.
         st.phaseStartedAt = now;
         st.deadline = now + Math.max(0, st.pausedRemainingMs);
-        // A restored due prompt stays due; otherwise the desk countdown resumes
-        // from its frozen time (or a full interval when none was frozen).
-        st.deskDeadline = (st.deskDue === true || st.deskEnabled !== true)
-            ? 0
-            : now + deskRemaining;
         st.pausedRemainingMs = 0;
-        st.deskPausedRemainingMs = 0;
     }
     return decorate(st);
 }
@@ -396,68 +444,130 @@ function tick(state, now) {
     // Cascade: one tick may cross several phase boundaries (e.g. everything
     // expired while the session was away). Anchors stay at the original
     // expiry instants; effects accumulate across the crossed boundaries.
+    // The Desk Clock is synced at each boundary too, so it counts up to the
+    // boundary instant (not to the tick's) and freezes there.
     var st = state;
     var acc = [];
     for (var guard = 0; guard < 10; guard++) {
         if (st.phase === "disabled" || st.phase === "idle") break;
-        // A Paused Work Block has no active deadline; it must never expire or
-        // step the desk countdown behind the lock screen (SPEC-003).
+        // A Paused Work Block has no active deadline; it must never expire
+        // behind the lock screen (SPEC-003).
         if (st.phase === "work" && st.paused === true) break;
         if (st.phase === "work" && now >= st.deadline) {
+            var end = st.deadline;
+            var before = deskSync(withEffects(st, []), end);
             // End-of-day stop (SPEC-005): the block that crossed 17:00 ends the
             // day — no Break starts, the machine goes idle.
-            st = crossedEndOfDay(st, st.deadline)
-                ? endOfDayFromWork(st)
-                : enterBreak(st, st.deadline); // anchored at the expiry instant
-            acc = acc.concat(st.effects);
+            var afterWork = crossedEndOfDay(before, end)
+                ? endOfDayFromWork(before)
+                : enterBreak(before, end);
+            st = deskSync(afterWork, end);
+            acc = acc.concat(before.effects, st.effects);
             continue;
         }
         if (st.phase === "break" && now >= st.deadline) {
-            st = crossedEndOfDay(st, st.deadline) ? endOfDayFromBreak(st) : enterWait(st);
+            var stop = st.deadline;
+            var afterBreak = crossedEndOfDay(st, stop) ? endOfDayFromBreak(st) : enterWait(st);
+            st = deskSync(afterBreak, stop);
             acc = acc.concat(st.effects);
             continue;
         }
-        if (st.phase === "work") {
-            var desky = deskStep(st, now);
-            if (desky !== st) {
-                st = desky;
-                acc = acc.concat(st.effects);
-                continue;
-            }
-        }
         break;
     }
-    return withEffects(st, acc);
+    return deskSync(withEffects(st, acc), now);
 }
 
-// One Desk Reminder step while a Work Block is timing (spec: counts only during
-// work, ticks like the work deadline). Arms lazily when the host enables it
-// mid-block or a legacy snapshot carries no desk deadline; fires exactly once
-// into the desk-due state; clears itself when the toggle is off.
-function deskStep(state, now) {
+// The posture period length in ms for "sit" or "stand"; hostile minutes fall
+// back to the defaults.
+function deskPeriodMs(state, posture) {
+    return posture === "stand"
+        ? saneMinutes(state.deskStandMinutes, DESK_STAND_MINUTES_DEFAULT) * MIN
+        : saneMinutes(state.deskSitMinutes, DESK_SIT_MINUTES_DEFAULT) * MIN;
+}
+
+// The Desk Clock runs whenever the operator is at the computer and it is not
+// paused by hand: enabled, not user-paused, not locked, and the Pomodoro phase
+// is idle, work or disabled. A Break and the finished-break wait freeze it.
+function deskRunning(state) {
+    return state.deskEnabled === true
+        && state.deskUserPaused !== true
+        && state.locked !== true
+        && (state.phase === "idle" || state.phase === "work" || state.phase === "disabled");
+}
+
+// The single desk rule set (SPEC-006 Part B), applied to every handle() and
+// tick() result. It returns the SAME object when nothing changes. The only
+// effect it can add is a chime, appended to the incoming effects.
+function deskSync(state, now) {
+    var deadline = nonNegativeMs(state.deskDeadline);
+    var remaining = nonNegativeMs(state.deskRemainingMs);
+    var due = state.deskDue === true;
+    var posture = state.deskPosture === "stand" ? "stand" : "sit";
+    var chime = false;
     if (state.deskEnabled !== true) {
-        if (!state.deskDeadline && !state.deskDue)
-            return state;
-        var off = Object.assign({}, state);
-        off.deskDeadline = 0;
-        off.deskDue = false;
-        return decorate(off);
+        // 1: not enabled — nothing counts, no prompt, back to sitting.
+        deadline = 0;
+        remaining = 0;
+        due = false;
+        posture = "sit";
+    } else {
+        var running = deskRunning(state);
+        if (due) {
+            // 2: a due prompt stops the countdown until it is acknowledged.
+            deadline = 0;
+        } else if (running && deadline === 0) {
+            // 3: start the period: the frozen remainder, else a full period.
+            deadline = now + (remaining > 0 ? remaining : deskPeriodMs(state, posture));
+            remaining = 0;
+        } else if (!running && deadline > 0) {
+            // 4: freeze the remaining time (at least 1 ms, so a just-reached
+            // deadline still fires on resume).
+            remaining = Math.max(1, deadline - now);
+            deadline = 0;
+        }
+        if (running && deadline > 0 && now >= deadline) {
+            // 5: the period ended — the switch prompt is due.
+            due = true;
+            deadline = 0;
+            chime = true;
+        }
     }
-    if (state.deskDue === true)
+    var changed = deadline !== state.deskDeadline
+        || remaining !== state.deskRemainingMs
+        || due !== state.deskDue
+        || posture !== state.deskPosture;
+    if (!changed)
         return state;
-    var dm = saneMinutes(state.deskMinutes, DESK_MINUTES_DEFAULT);
-    if (!state.deskDeadline) {
-        var armed = Object.assign({}, state);
-        armed.deskDeadline = now + dm * MIN;  // full interval from now
-        return decorate(armed);
-    }
-    if (now >= state.deskDeadline) {
-        var due = Object.assign({}, state);
-        due.deskDue = true;
-        due.deskDeadline = 0;  // countdown stops; the prompt persists until ack/supersede
-        return withEffects(due, [{ type: "showDeskOverlay" }, { type: "chime" }]);
-    }
-    return state;
+    var st = Object.assign({}, state);
+    st.deskDeadline = deadline;
+    st.deskRemainingMs = remaining;
+    st.deskDue = due;
+    st.deskPosture = posture;
+    if (chime)
+        st.effects = (state.effects || []).concat([{ type: "chime" }]);
+    return decorate(st);
+}
+
+// The Desk Clock as the UI shows it. remainingMs is the live time while the
+// clock runs, the frozen time while it does not, and a full period when neither
+// is recorded.
+function deskInfo(state, now) {
+    var running = deskRunning(state);
+    var remainingMs;
+    if (running && state.deskDeadline > 0)
+        remainingMs = Math.max(0, state.deskDeadline - now);
+    else if (state.deskRemainingMs > 0)
+        remainingMs = state.deskRemainingMs;
+    else
+        remainingMs = deskPeriodMs(state, state.deskPosture);
+    return {
+        enabled: state.deskEnabled === true,
+        posture: state.deskPosture === "stand" ? "stand" : "sit",
+        running: running,
+        userPaused: state.deskUserPaused === true,
+        due: state.deskDue === true,
+        remainingMs: remainingMs
+    };
 }
 
 // First local 17:00 (WORKING_HOURS_END_MIN) strictly after the epoch-ms instant.
@@ -489,8 +599,8 @@ function crossedEndOfDay(state, at) {
 }
 
 // Common idle landing of the end-of-day stop: nothing timing, nothing pending,
-// no desk countdown or prompt, no pause. The Cycle restarts (completedBlocks 0)
-// so the next day begins with a fresh cycle.
+// no pause. The Cycle restarts (completedBlocks 0) so the next day begins with
+// a fresh cycle. The Desk Clock is untouched here.
 function endOfDay(state, effects) {
     var st = Object.assign({}, state);
     st.phase = "idle";
@@ -500,23 +610,15 @@ function endOfDay(state, effects) {
     st.pendingBreak = false;
     st.continueEnabled = false;
     st.largeBreak = false;
-    st.deskDeadline = 0;
-    st.deskDue = false;
     st.paused = false;
     st.pausedRemainingMs = 0;
-    st.deskPausedRemainingMs = 0;
     st.effects = effects;
     return decorate(st);
 }
 
-// The Work Block that crossed 17:00 ended: no Break starts. A due Desk Overlay is dismissed; the chime marks the block's end.
+// The Work Block that crossed 17:00 ended: no Break starts; the chime marks the block's end.
 function endOfDayFromWork(state) {
-    var effects = [];
-    if (state.deskDue === true)
-        effects.push({ type: "hideOverlay" });
-    effects.push({ type: "chime" });
-    effects.push({ type: "notifyEndOfDay" });
-    return endOfDay(state, effects);
+    return endOfDay(state, [{ type: "chime" }, { type: "notifyEndOfDay" }]);
 }
 
 // The Break that crossed 17:00 finished: skip the wait (and its Continue
@@ -533,7 +635,6 @@ function enterWait(state) {
     st.continueEnabled = true;
     st.paused = false;
     st.pausedRemainingMs = 0;
-    st.deskPausedRemainingMs = 0;
     st.effects = [];
     return decorate(st);
 }
@@ -544,8 +645,8 @@ function withEffects(state, effects) {
     return decorate(st);
 }
 
-// "Disable for now" (meeting mode): suspend everything — no deadline, no desk
-// countdown, no desk prompt.
+// "Disable for now" (meeting mode): suspend the Pomodoro — no deadline, no pause,
+// no break. The Desk Clock is not touched (it runs while Disabled).
 function disable(state) {
     var st = Object.assign({}, state);
     st.phase = "disabled";
@@ -554,16 +655,11 @@ function disable(state) {
     st.continueEnabled = false;
     st.largeBreak = false;
     st.phaseStartedAt = 0;
-    st.deskDeadline = 0;
-    st.deskDue = false;
     st.paused = false;
     st.pausedRemainingMs = 0;
-    st.deskPausedRemainingMs = 0;
     st.autoStartArmed = false;
     return decorate(st);
 }
-
-var DEFAULT_PRESET = BUILTIN_SLOTS[0];
 
 // Resume working through a break: extend the deadline, un-count the aborted break
 // (when coming from break; already-un-counted when extending an active delay).
@@ -590,7 +686,11 @@ function delayWork(state, now, extensionMs) {
 function enterBreak(state, atInstant) {
     // Normalize defensively: presets can arrive raw from restored snapshots.
     var src = normalizePreset(state.preset);
-    var breakNo = state.completedBlocks + 1;
+    // The Cycle counts per local calendar day (SPEC-006 Part A): a Break on a
+    // new day starts the count from zero, so it is Break 1 and never Large.
+    var day = dayKey(atInstant);
+    var counted = state.cycleDay === day ? state.completedBlocks : 0;
+    var breakNo = counted + 1;
     var isLarge = breakNo % saneCycleLength(state.cycleLength) === 0;
     var breakMin = isLarge
         ? (src.largeBreakMin !== undefined && src.largeBreakMin !== null
@@ -607,15 +707,11 @@ function enterBreak(state, atInstant) {
     st.deadline = atInstant + breakMin * MIN;
     st.phaseStartedAt = atInstant;
     st.completedBlocks = breakNo;
+    st.cycleDay = day;
     st.largeBreak = isLarge;
     st.continueEnabled = false;
-    // A due Break unconditionally outranks a pending Desk Overlay (spec): the
-    // prompt is superseded and the countdown restarts with the next work phase.
-    st.deskDue = false;
-    st.deskDeadline = 0;
     st.paused = false;
     st.pausedRemainingMs = 0;
-    st.deskPausedRemainingMs = 0;
     st.effects = effects;
     return decorate(st);
 }
@@ -629,16 +725,9 @@ function enterWork(state, preset, now, effects) {
     st.pendingBreak = false;
     st.largeBreak = false;
     st.continueEnabled = false;
-    // Every fresh Work Block starts a new posture interval (only when the Desk
-    // Reminder is on; otherwise no countdown may exist at all).
-    st.deskDue = false;
-    st.deskDeadline = st.deskEnabled === true
-        ? now + saneMinutes(st.deskMinutes, DESK_MINUTES_DEFAULT) * MIN
-        : 0;
     // A new Work Block ends any pause and consumes the Presence window.
     st.paused = false;
     st.pausedRemainingMs = 0;
-    st.deskPausedRemainingMs = 0;
     st.presenceSince = 0;
     st.effects = effects;
     return decorate(st);

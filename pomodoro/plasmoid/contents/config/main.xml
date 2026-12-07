@@ -5,27 +5,31 @@
   <kcfgfile name=""/>
 
   <group name="General">
-    <!-- Preset slots as exactly six JSON entries: indexes 0-2 are the Built-ins
-         (50/10, 25/5, 45/15) and are re-seeded if a hand-edit removes them;
-         indexes 3-5 are user presets, null = empty slot. Edited in the popup
-         card (SPEC-002); the card never writes Built-in entries. -->
-    <entry name="presets" type="String">
-      <default>[{"label":"50/10","workMin":50,"breakMin":10},{"label":"25/5","workMin":25,"breakMin":5},{"label":"45/15","workMin":45,"breakMin":15},null,null,null]</default>
+    <!-- Work presets as exactly three JSON entries {workMin, breakMin, largeBreakMin?},
+         all editable in the popup card (SPEC-006). A garbage entry is re-seeded at
+         its index with the matching default below. largeBreakMin is optional; 0 or
+         absent means the automatic Large Break rule. -->
+    <entry name="workPresets" type="String">
+      <default>[{"workMin":55,"breakMin":5},{"workMin":25,"breakMin":5},{"workMin":45,"breakMin":15}]</default>
     </entry>
 
-    <!-- Index of the starred Default Preset (0-5), started by Enable. Any slot
-         may carry it; 0 is the fallback for empty/out-of-range stars. -->
-    <entry name="defaultPreset" type="Int">
+    <!-- Index of the starred Default Work Preset (0-2), started by Enable and
+         Auto-start. Out-of-range values clamp to the nearest slot. -->
+    <entry name="defaultWorkPreset" type="Int">
       <default>0</default>
     </entry>
 
-    <!-- Desk Reminder: auxiliary posture countdown that runs only during Work
-         Blocks and raises the Desk Overlay on expiry. -->
+    <!-- Desk Clock (SPEC-006): an independent sit/stand clock that runs whenever
+         the computer is in use. It prompts for a posture switch when a period
+         ends. The sit and stand periods are minutes. -->
     <entry name="deskReminderEnabled" type="Bool">
-      <default>false</default>
+      <default>true</default>
     </entry>
-    <entry name="deskReminderMinutes" type="Int">
-      <default>30</default>
+    <entry name="deskSitMinutes" type="Int">
+      <default>40</default>
+    </entry>
+    <entry name="deskStandMinutes" type="Int">
+      <default>20</default>
     </entry>
 
     <!-- Presence-driven auto-start (SPEC-003): after this many unlocked
@@ -44,10 +48,11 @@
     </entry>
 
     <!-- Machine state snapshot (phase, deadline, preset, completedBlocks, cycleLength,
-         pendingBreak, largeBreak, deskDeadline, deskDue, paused, pausedRemainingMs,
-         deskPausedRemainingMs, autoStartArmed) written on every state change;
-         wall-clock restore on load. Presence and the raw lock state are never
-         persisted. -->
+         cycleDay, pendingBreak, phaseStartedAt, largeBreak, paused, pausedRemainingMs,
+         deskUserPaused, autoStartArmed) written on every state change; wall-clock
+         restore on load. The Desk Clock restarts as a fresh sit period on load; only
+         its meeting pause (deskUserPaused) survives. Presence and the raw lock state
+         are never persisted. -->
     <entry name="stateSnapshot" type="String">
       <default></default>
     </entry>

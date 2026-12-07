@@ -2,9 +2,9 @@
  * Pomodoro plasmoid — Plasma 6 root component.
  *
  * The controller below owns the machine state (plasmoid/contents/ui/pomodoro-machine.js),
- * executes the machine's emitted effects (overlay show/hide, media pause, chime) and
- * persists a state snapshot on every change. All UI (compact + popup + overlay) binds
- * to this controller.
+ * executes the machine's emitted effects (media pause, chime, notifications) and
+ * persists a state snapshot on every change. The overlay window is derived from the
+ * state (syncOverlay). All UI (compact + popup + overlay) binds to this controller.
  */
 // Bound: the compact/full representation components below reference ids from this
 // file (the controller); Qt 6 requires this pragma for that to be statically legal.
@@ -21,21 +21,25 @@ PlasmoidItem {
     compactRepresentation: CompactRepresentation { ctrl: controller }
     fullRepresentation: FullRepresentation {
         ctrl: controller
-        presetsJson: root.cfgPresets
-        defaultPreset: root.cfgDefaultPreset
-        deskReminderEnabled: root.cfgDeskReminderEnabled
-        deskReminderMinutes: root.cfgDeskReminderMinutes
+        presetsJson: root.cfgWorkPresets
+        defaultPreset: root.defaultPresetIndex
+        deskEnabled: root.cfgDeskReminderEnabled
+        deskSitMinutes: root.cfgDeskSitMinutes
+        deskStandMinutes: root.cfgDeskStandMinutes
         autoStartEnabled: root.cfgAutoStartEnabled
         autoStartMinutes: root.cfgAutoStartMinutes
         lockSourceAvailable: root.lockSourceAvailable
         // Card writes persist straight into the kcfg database; the cfg* bindings
-        // echo them back so the grid re-renders from the stored truth.
-        onPresetsWritten: (json) => Plasmoid.configuration.presets = json
-        onDefaultPresetWritten: (presetIndex) => Plasmoid.configuration.defaultPreset = presetIndex
-        onDeskReminderEnabledWritten: (enabled) => Plasmoid.configuration.deskReminderEnabled = enabled
-        onDeskReminderMinutesWritten: (minutes) => Plasmoid.configuration.deskReminderMinutes = minutes
+        // echo them back so the row re-renders from the stored truth.
+        // qmllint disable missing-property
+        onPresetsWritten: (json) => Plasmoid.configuration.workPresets = json
+        onDefaultPresetWritten: (presetIndex) => Plasmoid.configuration.defaultWorkPreset = presetIndex
+        onDeskEnabledWritten: (enabled) => Plasmoid.configuration.deskReminderEnabled = enabled
+        onDeskSitMinutesWritten: (minutes) => Plasmoid.configuration.deskSitMinutes = minutes
+        onDeskStandMinutesWritten: (minutes) => Plasmoid.configuration.deskStandMinutes = minutes
         onAutoStartEnabledWritten: (enabled) => Plasmoid.configuration.autoStartEnabled = enabled
         onAutoStartMinutesWritten: (minutes) => Plasmoid.configuration.autoStartMinutes = minutes
+        // qmllint enable missing-property
     }
 
     // ------------------------------------------------------------------ controller
@@ -45,6 +49,9 @@ PlasmoidItem {
 
         property var state: Machine.initialState()
         property bool loaded: false
+        // The clock the Desk Clock and Cycle bindings read. Refreshed on every tick
+        // and intent, so the popup text follows the machine's instant.
+        property double now: Date.now()
 
         property bool running: controller.state.phase === "work" || controller.state.phase === "break"
         property string phase: controller.state.phase
@@ -52,10 +59,12 @@ PlasmoidItem {
         property bool largeBreak: controller.state.largeBreak === true
         property bool pendingBreak: controller.state.pendingBreak === true
         property var preset: controller.state.preset
-        // Desk Overlay mode: the same overlay window shows the desk prompt while
-        // it is due; a break/wait phase always takes the window instead (the
-        // machine clears deskDue on every break, so this cannot deadlock).
+        // Desk Clock prompt (SPEC-006): the overlay shows it while due. Break and
+        // wait content take the window first; a prompt already due when a break began
+        // stays due and returns after it.
         property bool deskDue: controller.state.deskDue === true
+        // The posture the operator is in now; the prompt asks for the other one.
+        readonly property string deskPosture: controller.state.deskPosture === "stand" ? "stand" : "sit"
         // A Paused Work Block has frozen remaining time; its end-work controls
         // stay disabled until an unlock resumes it (SPEC-003).
         property bool paused: controller.state.paused === true
@@ -71,6 +80,55 @@ PlasmoidItem {
             return controller.formatMs(controller.state.remainingMs(Date.now()));
         }
 
+        // The Desk Clock as the machine reports it (SPEC-006 Part B).
+        readonly property var deskInfo: Machine.deskInfo(controller.state, controller.now)
+
+        // The Desk Clock line for the popup ("" while the clock is off).
+        readonly property string deskText: {
+            // qmllint disable unqualified
+            var d = controller.deskInfo;
+            if (!controller.loaded || !d.enabled)
+                return "";
+            if (d.userPaused)
+                return i18n("Desk clock paused");
+            // A prompt due now is held until the break is over.
+            if (controller.phase === "break" || controller.phase === "wait")
+                return i18n("Desk clock waits for the break to end");
+            if (d.due)
+                return d.posture === "stand" ? i18n("Time to sit down") : i18n("Time to stand up");
+            // Round up: 22:30 left reads "23 min"; under a minute reads "<1 min".
+            var mins = d.remainingMs < 60000
+                ? i18n("<1 min")
+                : i18n("%1 min", Math.ceil(d.remainingMs / 60000));
+            return d.posture === "stand"
+                ? i18n("Standing · sit in %1", mins)
+                : i18n("Sitting · stand in %1", mins);
+            // qmllint enable unqualified
+        }
+
+        // The Cycle caption: the block number counts within the cycle, so it reads
+        // "Block 1 of 4" again after a Large Break (the machine's count keeps growing).
+        readonly property string cycleText: {
+            // qmllint disable unqualified
+            if (!controller.loaded)
+                return "";
+            var c = Machine.cycleInfo(controller.state, controller.now);
+            var n = c.cycleLength;
+            // A Break with no counted block today (blockNo 0) falls back to block 1.
+            var pos = c.blockNo > 0 ? ((c.blockNo - 1) % n) + 1 : 1;
+            if (controller.phase === "break") {
+                return c.blockNo > 0
+                    ? i18n("Break after block %1 of %2", pos, n)
+                    : i18n("Block %1 of %2", pos, n);
+            }
+            // In the wait, blockNo already names the NEXT block.
+            var text = i18n("Block %1 of %2", pos, n);
+            if (c.largeNext && controller.phase !== "wait")
+                text += i18n(" · large break next");
+            return text;
+            // qmllint enable unqualified
+        }
+
         function formatMs(ms) {
             var totalSec = Math.max(0, Math.floor(ms / 1000));
             var m = Math.floor(totalSec / 60);
@@ -78,19 +136,21 @@ PlasmoidItem {
             return (m < 10 ? "0" + m : m) + ":" + (s < 10 ? "0" + s : s);
         }
 
-        // Central intent dispatch: handle → replace state → execute effects → persist.
-        // Returns false only when the controller is not loaded (the Presence
-        // monitor uses that to retry an observation instead of recording it).
+        // Central intent dispatch: handle → replace state → derive overlay → execute
+        // effects → persist. Returns false only when the controller is not loaded
+        // (the Presence monitor uses that to retry an observation instead of recording it).
         function dispatch(type, extra) {
             if (!controller.loaded)
                 return false;
             var intent = extra || {};
             intent.type = type;
             var now = Date.now();
+            controller.now = now;
             var next = Machine.handle(controller.state, intent, now);
             if (next === controller.state)
                 return true;
             controller.state = Machine.decorate(next);
+            controller.syncOverlay();
             executeEffects();
             persist();
             return true;
@@ -100,6 +160,7 @@ PlasmoidItem {
             if (!controller.loaded)
                 return;
             var now = Date.now();
+            controller.now = now;
             var next = Machine.tick(controller.state, now);
             if (next === controller.state)
                 return;
@@ -110,17 +171,32 @@ PlasmoidItem {
                 || next.pendingBreak !== controller.state.pendingBreak
                 || next.phaseStartedAt !== controller.state.phaseStartedAt
                 || next.continueEnabled !== controller.state.continueEnabled
+                || next.cycleDay !== controller.state.cycleDay
                 || next.deskDeadline !== controller.state.deskDeadline
                 || next.deskDue !== controller.state.deskDue
+                || next.deskPosture !== controller.state.deskPosture
+                || next.deskRemainingMs !== controller.state.deskRemainingMs
+                || next.deskUserPaused !== controller.state.deskUserPaused
                 || next.paused !== controller.state.paused
                 || next.pausedRemainingMs !== controller.state.pausedRemainingMs
-                || next.deskPausedRemainingMs !== controller.state.deskPausedRemainingMs
                 || next.autoStartArmed !== controller.state.autoStartArmed;
             controller.state = Machine.decorate(next);
+            // The heartbeat is the desk prompt's clock: a period that ends shows it here.
+            controller.syncOverlay();
             if (changed) {
                 executeEffects();
                 persist();
             }
+        }
+
+        // The overlay window is derived from the state (SPEC-006 Part B): break and
+        // wait content, or a due Desk Clock prompt, hold the window; nothing else does.
+        function syncOverlay() {
+            var s = controller.state;
+            if (s.phase === "break" || s.phase === "wait" || s.deskDue === true)
+                overlayWindow.open();
+            else
+                overlayWindow.close();
         }
 
         // Popup control lives on the PlasmoidItem, not on the attached object;
@@ -134,16 +210,10 @@ PlasmoidItem {
         }
 
         function executeEffects() {
+            // showOverlay/hideOverlay are not executed: the window follows syncOverlay().
             var effects = controller.state.effects || [];
             for (let i = 0; i < effects.length; i++) {
                 switch (effects[i].type) {
-                case "showOverlay":
-                case "showDeskOverlay":  // same window; Overlay picks the content by mode
-                    overlayWindow.open();
-                    break;
-                case "hideOverlay":
-                    overlayWindow.close();
-                    break;
                 case "pauseMedia":
                     root.mprisBridge.pauseAll();
                     break;
@@ -166,20 +236,20 @@ PlasmoidItem {
                 deadline: controller.state.deadline,
                 preset: controller.state.preset,
                 completedBlocks: controller.state.completedBlocks,
+                // Local day of the last counted Break: the Cycle restarts each day (SPEC-006).
+                cycleDay: controller.state.cycleDay || "",
                 cycleLength: controller.state.cycleLength,
                 pendingBreak: controller.state.pendingBreak,
                 // End-of-day rule (SPEC-005): when the running phase began.
                 phaseStartedAt: controller.state.phaseStartedAt || 0,
                 largeBreak: controller.state.largeBreak === true,
-                // Desk fields restore by wall clock like the main deadline; a
-                // due prompt must survive too or a restart would hide the overlay.
-                deskDeadline: controller.state.deskDeadline,
-                deskDue: controller.state.deskDue === true,
+                // The Desk Clock restarts as a fresh sit period on load; only the
+                // operator's meeting pause survives (SPEC-006 Part B).
+                deskUserPaused: controller.state.deskUserPaused === true,
                 // A Paused Work Block must survive plasmashell restart/logout/
                 // reboot with its frozen remaining times (ADR-0003).
                 paused: controller.state.paused === true,
                 pausedRemainingMs: controller.state.pausedRemainingMs || 0,
-                deskPausedRemainingMs: controller.state.deskPausedRemainingMs || 0,
                 autoStartArmed: controller.state.autoStartArmed === true
             });
         }
@@ -218,6 +288,14 @@ PlasmoidItem {
             dispatch("deskAck");
         }
 
+        function deskPause() {
+            dispatch("deskPause");
+        }
+
+        function deskResume() {
+            dispatch("deskResume");
+        }
+
         // Presence monitor intents (raw session lock state from the host).
         // The return value tells the monitor whether the intent was applied.
         function screenLocked() {
@@ -233,7 +311,9 @@ PlasmoidItem {
         function restore() {
             var snap = null;
             try {
+                // qmllint disable missing-property
                 snap = JSON.parse(Plasmoid.configuration.stateSnapshot || "null");
+                // qmllint enable missing-property
             } catch (e) {
                 snap = null;
             }
@@ -243,11 +323,8 @@ PlasmoidItem {
             var validCycle = snap && Number.isInteger(snap.cycleLength) && snap.cycleLength > 0;
             var validPhaseStart = snap && typeof snap.phaseStartedAt === "number"
                 && isFinite(snap.phaseStartedAt) && snap.phaseStartedAt > 0;
-            var validDesk = snap && typeof snap.deskDeadline === "number" && isFinite(snap.deskDeadline);
             var validPausedRem = snap && typeof snap.pausedRemainingMs === "number"
                 && isFinite(snap.pausedRemainingMs) && snap.pausedRemainingMs >= 0;
-            var validDeskPausedRem = snap && typeof snap.deskPausedRemainingMs === "number"
-                && isFinite(snap.deskPausedRemainingMs) && snap.deskPausedRemainingMs >= 0;
             // Pause fields only restore onto a Work Block; a work phase with no
             // active deadline is legal only while paused (ADR-0003).
             var paused = !!(snap && snap.paused === true && snap.phase === "work" && validPausedRem);
@@ -261,16 +338,23 @@ PlasmoidItem {
                     deadline: paused ? 0 : (snap.deadline || 0),
                     preset: validPreset ? snap.preset : null,
                     completedBlocks: snap.completedBlocks || 0,
+                    cycleDay: typeof snap.cycleDay === "string" ? snap.cycleDay : "",
                     cycleLength: validCycle ? snap.cycleLength : (root.cfgCycleLength || Machine.CYCLE_LENGTH_DEFAULT),
                     pendingBreak: snap.pendingBreak === true,
                     // Legacy snapshots carry none: 0 = unknown, rule off (SPEC-005).
                     phaseStartedAt: validPhaseStart ? snap.phaseStartedAt : 0,
                     continueEnabled: snap.phase === "wait",
                     largeBreak: snap.largeBreak === true,
-                    deskDeadline: validDesk ? snap.deskDeadline : 0,
-                    deskDue: snap.deskDue === true,
+                    // Desk Clock: a fresh sit period; config rides the state; the
+                    // meeting pause is the one desk fact that survives a restart.
                     deskEnabled: root.cfgDeskReminderEnabled,
-                    deskMinutes: root.cfgDeskReminderMinutes,
+                    deskSitMinutes: root.cfgDeskSitMinutes,
+                    deskStandMinutes: root.cfgDeskStandMinutes,
+                    deskPosture: "sit",
+                    deskDeadline: 0,
+                    deskRemainingMs: 0,
+                    deskDue: false,
+                    deskUserPaused: snap.deskUserPaused === true,
                     defaultPreset: root.defaultPresetObj,
                     // Config is rebuilt every snapshot; Presence/lock never persist.
                     autoStartEnabled: root.cfgAutoStartEnabled,
@@ -280,14 +364,14 @@ PlasmoidItem {
                     locked: false,
                     paused: paused,
                     pausedRemainingMs: paused ? snap.pausedRemainingMs : 0,
-                    deskPausedRemainingMs: paused && validDeskPausedRem ? snap.deskPausedRemainingMs : 0,
                     effects: []
                 });
             } else {
                 controller.state = Machine.initialState();
                 controller.state.cycleLength = root.cfgCycleLength || Machine.CYCLE_LENGTH_DEFAULT;
                 controller.state.deskEnabled = root.cfgDeskReminderEnabled;
-                controller.state.deskMinutes = root.cfgDeskReminderMinutes;
+                controller.state.deskSitMinutes = root.cfgDeskSitMinutes;
+                controller.state.deskStandMinutes = root.cfgDeskStandMinutes;
                 controller.state.defaultPreset = root.defaultPresetObj;
                 controller.state.autoStartEnabled = root.cfgAutoStartEnabled;
                 controller.state.autoStartMinutes = root.cfgAutoStartMinutes;
@@ -297,18 +381,16 @@ PlasmoidItem {
             }
             controller.loaded = true;
             tick();
-            // A plasmashell restart mid-break or mid-wait must not leave the break
-            // unenforced, and a due desk prompt must come back: no boundary is
-            // crossed for future deadlines, so show the overlay from the restored
-            // phase directly.
-            if (controller.state.phase === "break" || controller.state.phase === "wait" || controller.state.deskDue)
-                overlayWindow.open();
+            // A plasmashell restart mid-break, mid-wait or with a due desk prompt must
+            // show the window again: the overlay follows the restored state.
+            controller.syncOverlay();
         }
     }
 
     // --------------------------------------------------------------- config access
 
     // kcfg-backed config; writes go through these so snapshots are durable immediately.
+    // qmllint disable missing-property
     property string cfgStateSnapshot
     onCfgStateSnapshotChanged: Plasmoid.configuration.stateSnapshot = cfgStateSnapshot
 
@@ -320,27 +402,26 @@ PlasmoidItem {
         // Take effect for the next breaks; keep the machine carrying the current value.
         controller.state.cycleLength = cfgCycleLength;
     }
-    readonly property string cfgPresets: Plasmoid.configuration.presets
 
-    // ------------------------------------------------- preset card & desk config
+    // ------------------------------------------------- work presets & desk config
 
-    readonly property int cfgDefaultPreset: Plasmoid.configuration.defaultPreset
+    readonly property string cfgWorkPresets: Plasmoid.configuration.workPresets
+    readonly property int cfgDefaultWorkPreset: Plasmoid.configuration.defaultWorkPreset
     readonly property bool cfgDeskReminderEnabled: Plasmoid.configuration.deskReminderEnabled
-    readonly property int cfgDeskReminderMinutes: Plasmoid.configuration.deskReminderMinutes
+    readonly property int cfgDeskSitMinutes: Plasmoid.configuration.deskSitMinutes
+    readonly property int cfgDeskStandMinutes: Plasmoid.configuration.deskStandMinutes
     readonly property bool cfgAutoStartEnabled: Plasmoid.configuration.autoStartEnabled
     readonly property int cfgAutoStartMinutes: Machine.autoStartWindowMinutes(Plasmoid.configuration.autoStartMinutes)
+    // qmllint enable missing-property
 
-    // Six-slot view of the stored presets (machine normalization re-seeds lost
-    // Built-ins on every read).
-    readonly property var presetSlots: Machine.normalizePresetSlots(cfgPresets)
+    // The three work presets as stored, normalized: a garbage entry re-seeds at its index.
+    readonly property var presetSlots: Machine.normalizePresets(cfgWorkPresets)
 
-    // The starred preset resolved to an object for the machine's enable intent;
-    // empty or out-of-range stars fall back to the first Built-in.
-    readonly property var defaultPresetObj: {
-        var s = root.presetSlots;
-        var i = root.cfgDefaultPreset;
-        return (i >= 0 && i <= 5 && s[i]) ? s[i] : s[0];
-    }
+    // The starred preset index, clamped to the three slots (0-2).
+    readonly property int defaultPresetIndex: Math.max(0, Math.min(2, Math.round(Number(cfgDefaultWorkPreset)) || 0))
+
+    // The starred preset resolved to an object for the machine's enable intent.
+    readonly property var defaultPresetObj: presetSlots[defaultPresetIndex]
 
     // Push the resolved star into the machine so Enable starts the chosen preset.
     function syncDefaultPreset() {
@@ -348,22 +429,24 @@ PlasmoidItem {
             return;
         controller.state.defaultPreset = root.defaultPresetObj;
     }
-    onCfgPresetsChanged: root.syncDefaultPreset()
-    onCfgDefaultPresetChanged: root.syncDefaultPreset()
+    onCfgWorkPresetsChanged: root.syncDefaultPreset()
+    onCfgDefaultWorkPresetChanged: root.syncDefaultPreset()
 
     onCfgDeskReminderEnabledChanged: {
         if (!controller.loaded)
             return;
         controller.state.deskEnabled = cfgDeskReminderEnabled;
-        if (!cfgDeskReminderEnabled && controller.state.deskDue) {
-            // Toggling off must not leave the prompt hanging: acknowledge through
-            // the machine so the overlay closes by the very same path as the button.
-            controller.deskAck();
-        }
+        // Apply now: switching the Desk Clock off clears its prompt on this tick.
+        controller.tick();
     }
-    onCfgDeskReminderMinutesChanged: {
+    // A new period length applies from the next Desk Clock period; the running one keeps its end.
+    onCfgDeskSitMinutesChanged: {
         if (controller.loaded)
-            controller.state.deskMinutes = cfgDeskReminderMinutes;
+            controller.state.deskSitMinutes = cfgDeskSitMinutes;
+    }
+    onCfgDeskStandMinutesChanged: {
+        if (controller.loaded)
+            controller.state.deskStandMinutes = cfgDeskStandMinutes;
     }
     onCfgAutoStartEnabledChanged: {
         if (controller.loaded)
@@ -387,10 +470,12 @@ PlasmoidItem {
 
     // ------------------------------------------------------------------- heartbeat
 
+    // Runs whenever the widget is loaded, Disabled included: the Desk Clock runs
+    // in Disabled, and the Desk prompt and overlay follow this tick.
     Timer {
         interval: 1000
         repeat: true
-        running: controller.loaded && controller.phase !== "disabled"
+        running: controller.loaded
         onTriggered: controller.tick()
     }
 
@@ -406,7 +491,7 @@ PlasmoidItem {
 
     // ---------------------------------------------------------- effect adapters
 
-    // Media pause behind a Loader: the kmpris QML module ships with plasma-workspace;
+    // Media pause behind a Loader; the kmpris QML module ships with plasma-workspace;
     // if the import fails on some setup, the plasmoid degrades gracefully (logged).
     Loader {
         id: mprisLoader
@@ -473,8 +558,9 @@ PlasmoidItem {
     readonly property var notifierBridge: notifierLoader.status === Loader.Ready && notifierLoader.item
         ? notifierLoader.item : notifierFallback
 
-    // The break overlay lives in this process (LayerShellQt overlay surface);
-    // its buttons call the controller directly — no IPC anywhere.
+    // The overlay lives in this process (LayerShellQt overlay surface); its buttons
+    // call the controller directly — no IPC anywhere. Its visibility is derived
+    // from the state by controller.syncOverlay().
     Overlay {
         id: overlayWindow
         ctrl: controller

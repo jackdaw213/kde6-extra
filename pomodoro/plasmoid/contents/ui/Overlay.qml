@@ -4,9 +4,9 @@
  * Owned by the plasmoid process: buttons call the machine controller directly.
  * Layer properties are set at construction (before the surface attaches); the
  * window is reused across shows via the visible flag only. One window, two
- * modes (SPEC-002): the break content and the Desk Overlay prompt. The Break
- * unconditionally wins the window; the desk prompt only shows while the machine
- * reports deskDue in the work phase (the machine clears deskDue on every break).
+ * modes (SPEC-002, SPEC-006): the break content and the Desk Clock prompt. The
+ * Break unconditionally wins the window; a prompt already due when a break began
+ * waits and shows again after it. The plasmoid host decides visibility (controller.syncOverlay).
  * Keyboard interactivity stays off; every button works by pointer.
  *
  * Enforced content (per glossary):
@@ -15,8 +15,8 @@
  *    machine flips to "wait" (wall-clock, so it self-enables after a restart too)
  *  - Skip with a two-click confirmation ("Really skip this break?")
  *  - "Delay break 5 minutes" while the break is due (phase "break")
- *  - Desk mode: reversal message + a single "Done — I switched" button that
- *    dispatches deskAck (dismiss + fresh countdown)
+ *  - Desk mode: "Time to stand up" or "Time to sit down" + a single
+ *    "Done — I switched" button that dispatches deskAck (the other posture starts)
  */
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -63,9 +63,8 @@ QW.Window {
     readonly property string phase: ctrl.phase
     readonly property bool breakDue: phase === "break"
     readonly property bool resting: phase === "break" || phase === "wait"
-    // Break wins the window unconditionally; desk mode is therefore only ever
-    // entered from the work phase (belt and suspenders: both machine facts are
-    // checked, the desk prompt can never cover break content).
+    // Break and wait win the window unconditionally: the desk prompt never covers
+    // break content, and a prompt already due when a break began shows once it is over.
     readonly property bool deskMode: ctrl.deskDue === true && !overlay.resting
 
     // Skip guard: first click arms, second click (Yes) confirms.
@@ -188,7 +187,8 @@ QW.Window {
                 font.pointSize: 34
                 font.weight: Font.Bold
                 // qmllint disable unqualified
-                text: i18n("Time to switch desks")
+                // The prompt asks for the other posture than the one the operator is in.
+                text: overlay.ctrl.deskPosture === "sit" ? i18n("Time to stand up") : i18n("Time to sit down")
                 // qmllint enable unqualified
             }
 
@@ -198,7 +198,7 @@ QW.Window {
                 font.pointSize: 18
                 horizontalAlignment: Text.AlignHCenter
                 // qmllint disable unqualified
-                text: i18n("Change your standing desk height —\ndo the reverse of what you are doing now.")
+                text: i18n("Change your desk height.")
                 // qmllint enable unqualified
                 textFormat: Text.PlainText
             }
