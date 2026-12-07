@@ -11,6 +11,7 @@
 // are captured through the *Written signals.
 import QtTest
 import QtQuick
+import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 TestCase {
@@ -720,6 +721,21 @@ TestCase {
                "the settings page is clearly taller (main " + mainH + ", settings " + settingsH + ")");
         gear(f);
         verify(Math.abs(f.implicitHeight - mainH) <= 0.5, "back on main the card returns to its height");
+        f.destroy();
+    }
+
+    // plasmashell sizes the popup from the Layout hints and keeps the largest
+    // size otherwise: min = max = the visible page pins it to each page.
+    function test_popupLayoutHints_pinToVisiblePage() {
+        let f = makeFull(seedJson, 0);
+        let mainH = f.implicitHeight;
+        compare(f.Layout.minimumHeight, mainH);
+        compare(f.Layout.maximumHeight, mainH);
+        gear(f);
+        verify(f.Layout.maximumHeight > mainH, "settings raises the max height");
+        compare(f.Layout.minimumHeight, f.implicitHeight);
+        gear(f);
+        compare(f.Layout.maximumHeight, mainH, "main page caps the popup again");
         f.destroy();
     }
 

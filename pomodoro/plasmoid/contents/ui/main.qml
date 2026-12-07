@@ -96,10 +96,8 @@ PlasmoidItem {
                 return i18n("Desk clock waits for the break to end");
             if (d.due)
                 return d.posture === "stand" ? i18n("Time to sit down") : i18n("Time to stand up");
-            // Round up: 22:30 left reads "23 min"; under a minute reads "<1 min".
-            var mins = d.remainingMs < 60000
-                ? i18n("<1 min")
-                : i18n("%1 min", Math.ceil(d.remainingMs / 60000));
+            // Live mm:ss countdown, refreshed by the 1 s heartbeat (controller.now).
+            var mins = controller.formatMs(d.remainingMs);
             return d.posture === "stand"
                 ? i18n("Standing · sit in %1", mins)
                 : i18n("Sitting · stand in %1", mins);

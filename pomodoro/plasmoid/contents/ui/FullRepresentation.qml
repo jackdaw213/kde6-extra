@@ -156,6 +156,16 @@ Item {
     // Each page's height is its own; the card follows the visible page.
     implicitHeight: column.implicitHeight + full.frameMargin * 2
 
+    // plasmashell sizes the popup from these Layout hints and otherwise keeps
+    // the largest size it ever had (the settings page). Pinning min = max =
+    // the visible page's height makes the popup shrink back on the main page.
+    Layout.minimumWidth: full.implicitWidth
+    Layout.preferredWidth: full.implicitWidth
+    Layout.maximumWidth: full.implicitWidth
+    Layout.minimumHeight: full.implicitHeight
+    Layout.preferredHeight: full.implicitHeight
+    Layout.maximumHeight: full.implicitHeight
+
     // The popup may be shorter than this card (plasmashell keeps a saved
     // size): the scroll surface follows the smaller of the card and its
     // window, so a short host scrolls instead of clipping.

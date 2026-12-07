@@ -56,7 +56,7 @@ Host (main.qml):
 - Overlay visibility is DERIVED: after every state change call `syncOverlay()`: open when `phase==="break" || phase==="wait" || deskDue`, else close. Keep the effects `chime`, `pauseMedia`, notify*; `showOverlay`/`hideOverlay` may remain as no-ops or be removed.
 - The 1 s heartbeat runs whenever loaded (including Disabled), because the Desk Clock runs in Disabled.
 - New config (main.xml): `deskReminderEnabled` default true (keep the key name), `deskSitMinutes` 40, `deskStandMinutes` 20. Remove `deskReminderMinutes`.
-- Controller exposes: `deskInfo` (refreshed each tick), `deskText` (e.g. "Sitting · stand in 23 min", "Standing · sit in 4 min", "Desk clock paused", "Desk clock waits for the break to end"), `cycleText` (e.g. "Block 2 of 4" + " · large break next" when `largeNext`), functions `deskPause()`, `deskResume()`, `deskAck()`.
+- Controller exposes: `deskInfo` (refreshed each tick), `deskText` (e.g. "Sitting · stand in 22:41", "Standing · sit in 04:05" (live mm:ss), "Desk clock paused", "Desk clock waits for the break to end"), `cycleText` (e.g. "Block 2 of 4" + " · large break next" when `largeNext`), functions `deskPause()`, `deskResume()`, `deskAck()`.
 - The compact panel representation shows the WORK clock only (check that it never shows desk time).
 
 Overlay (Overlay.qml): desk mode title "Time to stand up" when `deskPosture==="sit"`, "Time to sit down" when `"stand"`; body "Change your desk height."; button "Done — I switched" → `deskAck`. Break content still wins the window.
@@ -69,7 +69,7 @@ Overlay (Overlay.qml): desk mode title "Time to stand up" when `deskPosture==="s
 
 ## Part D — Compact popup (FullRepresentation.qml)
 
-- Each page has its OWN height: `implicitHeight` follows the visible page (main page compact; settings page taller). Use `visible` swapping (or a StackLayout/Loader) — the "constant frame" invariant is dropped. Keep the vertical scroll fallback for a short host.
+- Each page has its OWN height: `implicitHeight` and the Layout min/preferred/max hints (which plasmashell uses to size the popup) follow the visible page (main page compact; settings page taller). Use `visible` swapping (or a StackLayout/Loader) — the "constant frame" invariant is dropped. Keep the vertical scroll fallback for a short host.
 - Main page, top to bottom:
   1. Header row: status heading ("Work 42:13", "Break 04:10", "Idle", "Break finished", "Disabled") + gear button (top right).
   2. Small caption: `ctrl.cycleText`.
