@@ -286,12 +286,16 @@ Item {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
 
-                    PlasmaComponents.Button {
+                    CenteredButton {
                         id: startBreakNowButton
 
                         objectName: "startBreakNowButton"
                         visible: full.working
+                        // Equal halves: same preferred width + fill, so the row
+                        // splits evenly instead of by label length.
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
                         enabled: full.working && full.ctrl.paused !== true
                         icon.name: "go-next-skip"
                         // qmllint disable unqualified
@@ -303,12 +307,14 @@ Item {
                         }
                     }
 
-                    PlasmaComponents.Button {
+                    CenteredButton {
                         id: delayBreakButton
 
                         objectName: "delayBreakButton"
                         visible: full.working && full.ctrl.pendingBreak === true
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 1
                         enabled: full.ctrl.paused !== true
                         icon.name: "clock"
                         // qmllint disable unqualified
@@ -318,7 +324,7 @@ Item {
                     }
                 }
 
-                PlasmaComponents.Button {
+                CenteredButton {
                     id: enableButton
 
                     objectName: "enableButton"
@@ -337,7 +343,9 @@ Item {
                     Layout.fillWidth: true
                 }
 
-                RowLayout {
+                // Desk Clock: the live status on its own line, then a
+                // full-width button that lines up with the buttons above.
+                ColumnLayout {
                     objectName: "deskRow"
 
                     visible: full.deskEnabled
@@ -349,14 +357,16 @@ Item {
 
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
+                        horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.NoWrap
                         elide: Text.ElideRight
                         text: full.ctrl.deskText || ""
                     }
 
-                    PlasmaComponents.Button {
+                    CenteredButton {
                         objectName: "deskPauseButton"
 
+                        Layout.fillWidth: true
                         icon.name: full.deskUserPaused ? "media-playback-start" : "media-playback-pause"
                         // qmllint disable unqualified
                         text: full.deskUserPaused ? i18n("Resume desk clock") : i18n("Pause desk clock")
@@ -432,7 +442,7 @@ Item {
                             text: i18n("Work")
                             // qmllint enable unqualified
                         }
-                        QQC2.SpinBox {
+                        CenteredSpinBox {
                             id: workSpin
 
                             objectName: "workSpin" + editRow.index
@@ -449,7 +459,7 @@ Item {
                             text: i18n("Break")
                             // qmllint enable unqualified
                         }
-                        QQC2.SpinBox {
+                        CenteredSpinBox {
                             id: breakSpin
 
                             objectName: "breakSpin" + editRow.index
@@ -466,7 +476,7 @@ Item {
                             text: i18n("Large")
                             // qmllint enable unqualified
                         }
-                        QQC2.SpinBox {
+                        CenteredSpinBox {
                             id: largeSpin
 
                             objectName: "largeSpin" + editRow.index
@@ -530,7 +540,7 @@ Item {
                         text: i18n("Sit")
                         // qmllint enable unqualified
                     }
-                    QQC2.SpinBox {
+                    CenteredSpinBox {
                         id: deskSitSpin
 
                         objectName: "deskSitSpin"
@@ -546,7 +556,7 @@ Item {
                         text: i18n("Stand")
                         // qmllint enable unqualified
                     }
-                    QQC2.SpinBox {
+                    CenteredSpinBox {
                         id: deskStandSpin
 
                         objectName: "deskStandSpin"
@@ -603,7 +613,7 @@ Item {
                         checked: full.autoStartEnabled
                         onToggled: full.setAutoStartEnabled(checked)
                     }
-                    QQC2.SpinBox {
+                    CenteredSpinBox {
                         id: autoStartMinutesSpin
 
                         objectName: "autoStartMinutesSpin"

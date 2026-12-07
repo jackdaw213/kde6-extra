@@ -379,9 +379,12 @@ TestCase {
         wait(30);
         assertInside(f, findChild(f, "deskPauseButton"), "deskPauseButton");
         assertInside(f, findChild(f, "deskStatus"), "deskStatus");
-        // A long status elides instead of pushing the pause button out of the row.
-        verify(findChild(f, "deskStatus").width < findChild(f, "deskStatus").implicitWidth,
-               "the long status must elide, not widen the row");
+        // A long status elides inside its own line instead of widening the card.
+        suite.mockCtrl.deskText = "Desk clock waits for the break to end, then sits again, and again, and again";
+        wait(30);
+        let st = findChild(f, "deskStatus");
+        verify(st.width <= findChild(f, "deskRow").width + 0.5, "the status never widens the desk row");
+        verify(st.width < st.implicitWidth, "a status longer than the card elides");
         f.destroy();
     }
 
