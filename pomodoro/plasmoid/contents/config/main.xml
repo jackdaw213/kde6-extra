@@ -47,12 +47,20 @@
       <default>4</default>
     </entry>
 
+    <!-- Work Apps (SPEC-007): comma-separated app ids. Focused time in one of them
+         during a Work Block counts as Work Minutes. An id matches exactly or by its
+         last dotted part (org.kde.konsole matches konsole). -->
+    <entry name="workApps" type="String">
+      <default>code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice</default>
+    </entry>
+
     <!-- Machine state snapshot (phase, deadline, preset, completedBlocks, cycleLength,
          cycleDay, pendingBreak, phaseStartedAt, largeBreak, paused, pausedRemainingMs,
-         deskUserPaused, autoStartArmed) written on every state change; wall-clock
-         restore on load. The Desk Clock restarts as a fresh sit period on load; only
-         its meeting pause (deskUserPaused) survives. Presence and the raw lock state
-         are never persisted. -->
+         deskUserPaused, autoStartArmed, workDay, workedMs, workTargetReachedAt) written
+         on every state change; wall-clock restore on load. The Desk Clock restarts as a
+         fresh sit period on load; only its meeting pause (deskUserPaused) survives.
+         Presence and the raw lock state are never persisted, and neither is the
+         accrual instant (lastAccrueAt). -->
     <entry name="stateSnapshot" type="String">
       <default></default>
     </entry>

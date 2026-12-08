@@ -25,6 +25,7 @@ TestCase {
     property var writtenDeskStand: null
     property var writtenAutoStartEnabled: null
     property var writtenAutoStartMinutes: null
+    property var writtenWorkApps: null
 
     // One shared host Window (theme loading per window is the expensive part).
     property var hostWindow: null
@@ -36,6 +37,7 @@ TestCase {
         property bool pendingBreak: false
         property bool paused: false
         property string deskText: "Sitting · stand in 23 min"
+        property string workText: "Worked today 5:12 / 8:00"
         property var deskInfo: ({ enabled: true, posture: "sit", running: true,
                                   userPaused: false, due: false, remainingMs: 1380000 })
         property var calls: []
@@ -73,6 +75,7 @@ TestCase {
         suite.writtenDeskStand = null;
         suite.writtenAutoStartEnabled = null;
         suite.writtenAutoStartMinutes = null;
+        suite.writtenWorkApps = null;
         mockCtrl.phase = "idle";
         mockCtrl.pendingBreak = false;
         mockCtrl.paused = false;
@@ -80,6 +83,7 @@ TestCase {
         mockCtrl.startedPreset = null;
         mockCtrl.cycleText = "Block 2 of 4 · large break next";
         mockCtrl.deskText = "Sitting · stand in 23 min";
+        mockCtrl.workText = "Worked today 5:12 / 8:00";
         mockCtrl.deskInfo = { enabled: true, posture: "sit", running: true,
                               userPaused: false, due: false, remainingMs: 1380000 };
         if (!suite.hostWindow)
@@ -97,7 +101,9 @@ TestCase {
             deskStandMinutes: 20,
             autoStartEnabled: true,
             autoStartMinutes: 5,
-            lockSourceAvailable: true
+            lockSourceAvailable: true,
+            workApps: "code, zen",
+            focusAvailable: true
         };
         if (extra)
             for (let k in extra)
@@ -115,6 +121,7 @@ TestCase {
         obj.deskStandMinutesWritten.connect(function (m) { suite.writtenDeskStand = m; });
         obj.autoStartEnabledWritten.connect(function (e) { suite.writtenAutoStartEnabled = e; });
         obj.autoStartMinutesWritten.connect(function (m) { suite.writtenAutoStartMinutes = m; });
+        obj.workAppsWritten.connect(function (a) { suite.writtenWorkApps = a; });
         // qmllint enable missing-property
         wait(200);                    // settle layout polish before any geometry read
         return obj;
@@ -164,6 +171,44 @@ TestCase {
     function cleanupTestCase() {
         if (suite.hostWindow)
             suite.hostWindow.destroy();
+    }
+
+    // --- Work Minutes (SPEC-007): the popup line and the Work apps setting ---
+
+    function test_workLine_rendersWorkedTodayAgainstTheTarget() {
+        let f = makeFull(seedJson, 0);
+        let line = findChild(f, "workLine");
+        verify(line !== null, "the Work Minutes line must exist");
+        compare(line.text, "Worked today 5:12 / 8:00");
+        verify(line.font.pixelSize <= Kirigami.Theme.defaultFont.pixelSize,
+               "the line is small text like the caption");
+        suite.mockCtrl.workText = "Worked today 0:00 / 8:00";
+        wait(30);
+        compare(line.text, "Worked today 0:00 / 8:00", "the line follows the controller");
+        f.destroy();
+    }
+
+    function test_workApps_fieldShowsTheStoredListAndCommitsOnEditingFinished() {
+        let f = makeFull(seedJson, 0);
+        gear(f);
+        let field = findChild(f, "workAppsField");
+        verify(field !== null, "the Work apps field must exist");
+        compare(field.text, "code, zen", "the field shows the stored list");
+        field.text = "  konsole, kate  ";
+        field.editingFinished();
+        compare(suite.writtenWorkApps, "konsole, kate", "the trimmed text is written");
+        f.destroy();
+    }
+
+    function test_workApps_hintSaysWhatCountsAndWhenDetectionIsUnavailable() {
+        let f = makeFull(seedJson, 0);
+        gear(f);
+        let hint = findChild(f, "workAppsHint");
+        compare(hint.text, "Comma-separated app ids. Only time in these apps during a Work Block counts.");
+        f.focusAvailable = false;
+        wait(30);
+        compare(hint.text, "Focused-app detection unavailable: no Work Minutes are counted.");
+        f.destroy();
     }
 
     // --- main page: structure and labels ---
@@ -432,6 +477,7 @@ TestCase {
             assertInside(f, findChild(f, "settingsGear"), tag + " settingsGear");
             assertInside(f, findChild(f, "statusHeading"), tag + " statusHeading");
             assertInside(f, findChild(f, "cycleCaption"), tag + " cycleCaption");
+            assertInside(f, findChild(f, "workLine"), tag + " workLine");
             for (let i = 0; i < 3; i++)
                 assertInside(f, cell(f, i), tag + " presetCell" + i);
             assertInside(f, findChild(f, "enableButton"), tag + " enableButton");
@@ -461,7 +507,8 @@ TestCase {
             "workSpin2", "breakSpin2", "largeSpin2",
             "largeBreakHint", "deskControls", "deskSwitch", "deskTimesRow",
             "deskSitSpin", "deskStandSpin", "deskHint",
-            "autoStartControls", "autoStartSwitch", "autoStartMinutesSpin", "autoStartHint"
+            "autoStartControls", "autoStartSwitch", "autoStartMinutesSpin", "autoStartHint",
+            "workAppsRow", "workAppsField", "workAppsHint"
         ];
         for (let n of names)
             assertInside(f, findChild(f, n), n);

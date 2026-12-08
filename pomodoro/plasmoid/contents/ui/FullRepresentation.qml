@@ -30,6 +30,10 @@ Item {
     property bool autoStartEnabled
     property int autoStartMinutes
     property bool lockSourceAvailable: true
+    // Work Minutes (SPEC-007): the comma-separated Work Apps and whether focused-app
+    // detection is available (without it no Work Minutes are counted).
+    property string workApps: ""
+    property bool focusAvailable: true
 
     property bool settingsOpen: false
 
@@ -44,6 +48,7 @@ Item {
     signal deskStandMinutesWritten(int minutes)
     signal autoStartEnabledWritten(bool enabled)
     signal autoStartMinutesWritten(int minutes)
+    signal workAppsWritten(string apps)
 
     // i18n() is a global injected at plasmoid runtime; qmllint cannot see it.
     // qmllint disable unqualified
@@ -135,6 +140,11 @@ Item {
 
     function setAutoStartEnabled(enabled) {
         full.autoStartEnabledWritten(enabled === true);
+    }
+
+    // The Work Apps text is stored as typed (trimmed); the machine parses it.
+    function setWorkApps(apps) {
+        full.workAppsWritten(String(apps).trim());
     }
 
     function setAutoStartMinutes(mins) {
@@ -250,15 +260,37 @@ Item {
                 }
             }
 
-            QQC2.Label {
-                objectName: "cycleCaption"
+            // The caption row: the Cycle caption, and the Work Minutes line (SPEC-007) at
+            // its right. Both are small text on one line, so the card keeps its height; the
+            // Cycle caption elides first when the two do not fit.
+            RowLayout {
+                objectName: "captionRow"
 
                 Layout.fillWidth: true
-                wrapMode: Text.NoWrap
-                elide: Text.ElideRight
-                font: Kirigami.Theme.smallFont
-                opacity: 0.7
-                text: full.ctrl.cycleText || ""
+                spacing: Kirigami.Units.smallSpacing
+
+                QQC2.Label {
+                    objectName: "cycleCaption"
+
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    text: full.ctrl.cycleText || ""
+                }
+
+                // Today's total against the 8 h target, e.g. "Worked today 5:12 / 8:00".
+                QQC2.Label {
+                    objectName: "workLine"
+
+                    Layout.minimumWidth: implicitWidth
+                    wrapMode: Text.NoWrap
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    text: full.ctrl.workText || ""
+                }
             }
 
             Kirigami.Separator {
@@ -656,6 +688,54 @@ Item {
                     text: full.lockSourceAvailable
                         ? i18n("Starts the Default Preset after the Presence window. A lock pauses work and re-arms a manual Disable.")
                         : i18n("Screen-lock detection is unavailable: auto-start and lock pause are off.")
+                    // qmllint enable unqualified
+                }
+
+                Kirigami.Separator {
+                    Layout.fillWidth: true
+                }
+
+                // Work Minutes (SPEC-007): the Work Apps list, committed on Enter or focus loss.
+                RowLayout {
+                    objectName: "workAppsRow"
+
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+
+                    QQC2.Label {
+                        objectName: "workAppsLabel"
+
+                        // qmllint disable unqualified
+                        text: i18n("Work apps")
+                        // qmllint enable unqualified
+                    }
+                    QQC2.TextField {
+                        id: workAppsField
+
+                        objectName: "workAppsField"
+                        Layout.fillWidth: true
+                        text: full.workApps
+                        onEditingFinished: full.setWorkApps(workAppsField.text)
+                    }
+                }
+
+                // A fixed two-line box, as the Auto-start hint: a wrapped label settles late.
+                QQC2.Label {
+                    id: workAppsHint
+
+                    objectName: "workAppsHint"
+
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: Kirigami.Units.gridUnit * 2.25
+                    Layout.maximumHeight: Kirigami.Units.gridUnit * 2.25
+                    Layout.preferredHeight: Kirigami.Units.gridUnit * 2.25
+                    wrapMode: Text.WordWrap
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    // qmllint disable unqualified
+                    text: full.focusAvailable
+                        ? i18n("Comma-separated app ids. Only time in these apps during a Work Block counts.")
+                        : i18n("Focused-app detection unavailable: no Work Minutes are counted.")
                     // qmllint enable unqualified
                 }
             }

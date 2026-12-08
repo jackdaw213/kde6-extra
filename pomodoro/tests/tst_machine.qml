@@ -7,9 +7,9 @@ TestCase {
     name: "PomodoroMachine"
 
     // Fixed wall-clock anchor: Thu Jan 1 2026 06:00 LOCAL time, in epoch ms.
-    // Local (not UTC) so the end-of-day rule (SPEC-005, 17:00 local) never
-    // fires inside the legacy tests, whatever the host timezone: they span at
-    // most a few hours, ending well before 17:00.
+    // Local (not UTC) so the legacy tests read as a plausible local morning
+    // (06:00 local, inside the SPEC-007 Auto-start hours), whatever the host
+    // timezone: they span at most a few hours.
     readonly property real t0: new Date(2026, 0, 1, 6, 0, 0, 0).getTime()
     readonly property int min: 60000
 
@@ -1325,82 +1325,69 @@ TestCase {
         compare(st.continueEnabled, true);
     }
 
-    // --- Slice 21: Working-hours gate for Auto-start (SPEC-004) ---
-    // Auto-start may fire only when the tick instant lies in [9:00, 17:00)
-    // local time, every day. All instants below are built with atLocal() so
-    // the contract pinned is local wall-clock time, not a host timezone.
+    // --- SPEC-004 (amended by SPEC-007): Working-hours gate for Auto-start ---
+    // Auto-start may fire from 06:00 local onward, every day, while today's Work
+    // target is unmet (SPEC-007). Instants are built with atLocal() from the day
+    // anchor, so the contract pinned is local wall-clock time, not a host timezone.
 
-    function test_presenceTick_outsideHoursAt0800_windowStaysOpen() {
-        // The window elapsed at 08:00, outside Working hours: no start, and
-        // the Presence window stays open (time accrued keeps counting).
-        var opened = atLocal(dayAnchor, 7, 50);
+    function test_presenceTick_before0600_neverFires_andTheWindowStaysOpen() {
+        // 05:59 is outside Working hours: the elapsed window starts nothing.
+        var opened = atLocal(dayAnchor, 5, 50);
         var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, opened);
-        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 8, 0));
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 5, 59));
         compare(st.phase, "idle");
-        compare(st.presenceSince, opened);
+        compare(st.presenceSince, opened, "the Presence window stays open");
         compare(st.effects.length, 0);
-    }
-
-    function test_presenceTick_0900Inclusive_firesWithPresenceAccruedOutsideHours() {
-        // Presence opened 08:55 with a 5-minute window: the window elapses
-        // exactly at 09:00 and the inclusive edge starts the block then, not
-        // at 9:05 — accrued-outside-hours time counts.
-        var fire = atLocal(dayAnchor, 9, 0);
-        var st = Machine.handle(autoState(true, 5),
-                                { type: "screenUnlocked" }, atLocal(dayAnchor, 8, 55));
-        st = Machine.handle(st, { type: "presenceTick" }, fire);
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 6, 0));
         compare(st.phase, "work");
-        compare(st.deadline, fire + 55 * min);
-        compare(st.presenceSince, 0);
-        compare(st.effects.length, 1);
-        compare(st.effects[0].type, "notifyAutoStart");
+        compare(st.deadline, atLocal(dayAnchor, 6, 0) + 55 * min);
     }
 
-    function test_presenceTick_1700Exclusive_defersToNextMorning0900() {
-        // 17:00:00 exactly is outside the span: no start, window stays open,
-        // and the still-elapsed window fires on the first in-hours tick the
-        // next morning (the overnight deferral).
-        var opened = atLocal(dayAnchor, 16, 50);
-        var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, opened);
+    function test_presenceTick_accruedBeforeSix_countsTowardTheWindow() {
+        // Presence opened 05:58 with a 5-minute window elapses at 06:03: the time
+        // accrued before 06:00 counts, so the block starts at 06:03, not 06:05.
+        var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, atLocal(dayAnchor, 5, 58));
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 6, 2));
+        compare(st.phase, "idle");
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 6, 3));
+        compare(st.phase, "work");
+        compare(st.deadline, atLocal(dayAnchor, 6, 3) + 55 * min);
+    }
+
+    function test_presenceTick_hasNoEndHour_lateAndNightFire() {
+        // SPEC-007 removed the 17:00 end: a window elapsing at 17:00 or 22:00 starts.
+        var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, atLocal(dayAnchor, 16, 50));
         st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 17, 0));
-        compare(st.phase, "idle");
-        compare(st.presenceSince, opened);
-        compare(st.effects.length, 0);
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
-        st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 9, 0));
         compare(st.phase, "work");
-        compare(st.deadline, atLocal(nextDay, 9, 0) + 55 * min);
+        var late = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, atLocal(dayAnchor, 21, 0));
+        late = Machine.handle(late, { type: "presenceTick" }, atLocal(dayAnchor, 22, 0));
+        compare(late.phase, "work");
     }
 
-    function test_presenceTick_blockStartedBefore1700_runsFullLength() {
-        // The gate governs starts, not runs: a block fired at 16:59 keeps its
-        // full work length and is not cut short when 17:00 passes.
+    function test_presenceTick_blockFiredLateInTheDay_runsItsFullLength() {
+        // The gate governs starts, not runs: a block fired at 16:59 keeps its full length.
         var fire = atLocal(dayAnchor, 16, 59);
-        var st = Machine.handle(autoState(true, 5),
-                                { type: "screenUnlocked" }, atLocal(dayAnchor, 16, 50));
+        var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, atLocal(dayAnchor, 16, 50));
         st = Machine.handle(st, { type: "presenceTick" }, fire);
         compare(st.phase, "work");
         compare(st.deadline, fire + 55 * min);
         st = Machine.handle(st, { type: "tick" }, atLocal(dayAnchor, 17, 30));
         compare(st.phase, "work");
-        compare(st.deadline, fire + 55 * min);   // untouched, still running
+        compare(st.deadline, fire + 55 * min);
     }
 
-    function test_presenceTick_reArmedDisabled_outsideHoursDoesNothing_firesNextMorning() {
-        // The Disabled re-arm path is gated too: a window elapsing at 20:00
-        // starts nothing; the next morning's 09:00 tick does.
-        var st = Machine.handle(autoState(true, 5), { type: "disable" }, atLocal(dayAnchor, 8, 0));
-        st = Machine.handle(st, { type: "screenLocked" }, atLocal(dayAnchor, 19, 0));
+    function test_presenceTick_reArmedDisabled_waitsForSixOclock() {
+        // The Disabled re-arm path is gated too: before 06:00 nothing starts; at 06:00 it does.
+        var st = Machine.handle(autoState(true, 5), { type: "disable" }, atLocal(dayAnchor, 4, 0));
+        st = Machine.handle(st, { type: "screenLocked" }, atLocal(dayAnchor, 5, 30));
         compare(st.autoStartArmed, true);
-        st = Machine.handle(st, { type: "screenUnlocked" }, atLocal(dayAnchor, 19, 30));
-        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 20, 0));
+        st = Machine.handle(st, { type: "screenUnlocked" }, atLocal(dayAnchor, 5, 31));
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 5, 40));
         compare(st.phase, "disabled");
-        compare(st.presenceSince, atLocal(dayAnchor, 19, 30));
         compare(st.effects.length, 0);
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
-        st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 9, 0));
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(dayAnchor, 6, 0));
         compare(st.phase, "work");
-        compare(st.deadline, atLocal(nextDay, 9, 0) + 55 * min);
+        compare(st.deadline, atLocal(dayAnchor, 6, 0) + 55 * min);
     }
 
     function test_presenceTick_saturdayMorning_fires() {
@@ -1414,31 +1401,99 @@ TestCase {
         compare(st.deadline, fire + 55 * min);
     }
 
-    function test_startPreset_outsideHours_stillEntersWork() {
-        // Manual starts are never gated: a preset clicked at 06:00 works.
+    function test_startPreset_before0600_stillEntersWork() {
+        // Manual starts are never gated: a preset clicked at 05:00 works.
         var st = Machine.handle(freshState(),
                                 { type: "startPreset", preset: defaultPreset() },
-                                atLocal(dayAnchor, 6, 0));
+                                atLocal(dayAnchor, 5, 0));
         compare(st.phase, "work");
-        compare(st.deadline, atLocal(dayAnchor, 6, 0) + 50 * min);
+        compare(st.deadline, atLocal(dayAnchor, 5, 0) + 50 * min);
     }
 
-    // --- SPEC-005: end-of-day stop at 17:00 local ---
+    // --- SPEC-007 Part D: the Work target gates Auto-start ---
 
+    function test_auto_targetReached_blocksAutoStartForTheDay() {
+        var st = dayWork(presenceOpened(true, 5), Machine.WORK_TARGET_MS, 0, 0);
+        var later = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
+        compare(later.phase, "idle", "the day's target blocks the automatic start");
+        compare(later.effects.length, 0);
+        compare(later.presenceSince, tUnlock, "the Presence window stays open");
+    }
+
+    function test_auto_belowTheTarget_stillFires() {
+        var st = dayWork(presenceOpened(true, 5), Machine.WORK_TARGET_MS - min, 0, 0);
+        st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
+        compare(st.phase, "work");
+    }
+
+    function test_auto_targetOfAnotherDay_doesNotBlockToday() {
+        var yesterday = Machine.dayKey(dayAnchor.getTime() - 24 * 3600 * 1000);
+        var st = Machine.decorate(Object.assign({}, presenceOpened(true, 5), {
+            workDay: yesterday, workedMs: Machine.WORK_TARGET_MS, workTargetReachedAt: t0
+        }));
+        st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
+        compare(st.phase, "work");
+    }
+
+    function test_auto_afterATargetDay_firesFromSixTheNextMorning() {
+        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        var st = dayWork(presenceOpened(true, 5), Machine.WORK_TARGET_MS, tUnlock + min, 0);
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 5, 59));
+        compare(st.phase, "idle", "still before 06:00");
+        st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 6, 0));
+        compare(st.phase, "work");
+        compare(st.deadline, atLocal(nextDay, 6, 0) + 55 * min);
+    }
+
+    function test_auto_targetReached_manualStartStillWorks() {
+        var st = dayWork(presenceOpened(true, 5), Machine.WORK_TARGET_MS, tUnlock + min, 0);
+        st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, tUnlock + 10 * min);
+        compare(st.phase, "work", "manual starts are never gated");
+    }
+
+    // --- SPEC-007 Part D: the end of the day is the Work target (SPEC-005 rule) ---
+
+    // Epoch ms of local hour:minute(:second) on the day anchor.
     function localAt(h, m, sec) {
         var d = new Date(dayAnchor);
         d.setHours(h, m, sec || 0, 0);
         return d.getTime();
     }
 
-    function startedAt(h, m, preset) {
-        return Machine.handle(freshState(),
-                              { type: "startPreset", preset: preset || defaultPreset() },
-                              localAt(h, m));
+    // A Work Block started by hand at h:m. The Desk Clock is off, so only the
+    // Pomodoro's own effects show.
+    function quietBlock(h, m, preset, sec) {
+        var st = Machine.decorate(Object.assign({}, freshState(), { deskEnabled: false }));
+        return Machine.handle(st, { type: "startPreset", preset: preset || defaultPreset() },
+                              localAt(h, m, sec));
     }
 
-    function tickAt(st, h, m, sec) {
-        return Machine.handle(st, { type: "tick" }, localAt(h, m, sec));
+    // The day's Work Minutes already counted (the day anchor's day): the total, the
+    // Work target instant (0 = not reached) and the last accrual instant (0 = none).
+    function dayWork(st, workedMs, reachedAt, lastAt) {
+        return Machine.decorate(Object.assign({}, st, {
+            workDay: Machine.dayKey(dayAnchor.getTime()),
+            workedMs: workedMs,
+            workTargetReachedAt: reachedAt || 0,
+            lastAccrueAt: lastAt || 0
+        }));
+    }
+
+    // One accrual call: the state's last accrual was at `from`, the host calls at `to`.
+    function accrueStep(st, from, to, focused) {
+        return Machine.accrueWork(Object.assign({}, st, { lastAccrueAt: from }), to, focused);
+    }
+
+    // A raw Break (restore shape) on the day anchor's day, Desk Clock off.
+    function rawBreak(phaseStart, deadline, extra) {
+        return Machine.decorate(Object.assign({
+            phase: "break", deadline: deadline,
+            preset: { label: "50/5", workMin: 50, breakMin: 5 },
+            completedBlocks: 1, cycleLength: 4,
+            cycleDay: Machine.dayKey(dayAnchor.getTime()),
+            pendingBreak: false, continueEnabled: false, largeBreak: false,
+            phaseStartedAt: phaseStart, deskEnabled: false, effects: []
+        }, extra || {}));
     }
 
     function effectTypes(st) {
@@ -1455,219 +1510,379 @@ TestCase {
         compare(st.pausedRemainingMs, 0);
     }
 
-    function test_eod_startRecordsPhaseStart() {
-        compare(startedAt(10, 0).phaseStartedAt, localAt(10, 0));
-        compare(freshState().phaseStartedAt, 0);
+    // The 9:00-9:50 block in which the Work target was reached at 9:11: the day
+    // stood 1 min short, and the step 9:10-9:12 crossed it inside the step.
+    function reachedBlock() {
+        return accrueStep(dayWork(quietBlock(9, 0), Machine.WORK_TARGET_MS - min, 0, 0),
+                          localAt(9, 10), localAt(9, 12), true);
     }
 
-    function test_eod_workCrossing1700_endsIdleWithoutBreak() {
-        var st = startedAt(16, 30); // ends 17:20
-        st = tickAt(st, 17, 10);
-        compare(st.phase, "work", "still running past 17:00: finish the block");
-        st = tickAt(st, 17, 20);
+    function test_target_reachedInsideBlock_endsTheDayAtTheBlockEnd() {
+        var reached = reachedBlock();
+        compare(reached.workTargetReachedAt, localAt(9, 11), "the crossing instant, inside the step");
+        var st = Machine.tick(reached, localAt(9, 50));
         assertIdleClean(st);
-        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
         compare(st.completedBlocks, 0, "the day's end restarts the Cycle");
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
     }
 
-    function test_eod_workEndingExactly1700_stops() {
-        // 17:00 is exclusive: a block ending at 17:00 sharp crossed it.
-        var st = tickAt(startedAt(16, 10), 17, 0);
-        compare(st.phase, "idle");
-        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]); // desk chime first
+    function test_target_reachedAtTheBlocksLastInstant_stillEndsTheDay() {
+        // 17:00 is no longer a rule; this is the block's own deadline, inclusive.
+        var st = accrueStep(dayWork(quietBlock(9, 0), Machine.WORK_TARGET_MS - min, 0, 0),
+                            localAt(9, 49), localAt(9, 50, 30), true);
+        compare(st.workTargetReachedAt, localAt(9, 50), "reached exactly at the deadline");
+        st = Machine.tick(st, localAt(9, 50));
+        assertIdleClean(st);
     }
 
-    function test_eod_workEndingJustBefore1700_startsBreak_thenBreakStops() {
-        // Starts 16:09:59.999, ends 16:59:59.999 — before 17:00: a Break starts,
-        // and that Break (running when 17:00 passes) is the day's last phase.
-        var st = Machine.handle(freshState(), { type: "startPreset", preset: defaultPreset() },
-                                localAt(16, 9, 59) + 999);
-        st = Machine.handle(st, { type: "tick" }, localAt(16, 59, 59) + 999);
+    function test_target_notReachedToday_blockBreaksAsUsual() {
+        var st = Machine.tick(dayWork(quietBlock(9, 0), 100 * min, 0, localAt(9, 40)), localAt(9, 50));
         compare(st.phase, "break");
         compare(st.completedBlocks, 1);
-        st = tickAt(st, 17, 10);
-        compare(st.phase, "idle");
+        compare(st.workTargetReachedAt, 0);
     }
 
-    function test_eod_breakCrossing1700_endsIdleAndHidesOverlay() {
-        var st = tickAt(startedAt(16, 5), 16, 55); // work ends 16:55, break to 17:05
-        compare(st.phase, "break");
-        st = tickAt(st, 17, 4, 59);
-        compare(st.phase, "break", "the Break runs past 17:00 normally");
-        st = tickAt(st, 17, 5);
+    function test_target_reachedMidBreak_breakFinishesThenIdle_noWait() {
+        // The target instant equals the Break's start: it lies inside the Break.
+        var brk = rawBreak(localAt(9, 50), localAt(9, 55), {
+            workDay: Machine.dayKey(dayAnchor.getTime()),
+            workedMs: Machine.WORK_TARGET_MS,
+            workTargetReachedAt: localAt(9, 50)
+        });
+        var st = Machine.tick(brk, localAt(9, 55));
         assertIdleClean(st);
         compare(effectTypes(st), ["hideOverlay", "notifyEndOfDay"]);
-        compare(st.completedBlocks, 0, "the day's end restarts the Cycle");
     }
 
-    function test_eod_breakEndingBefore1700_goesToWaitAsUsual() {
-        var st = tickAt(startedAt(15, 0), 15, 50); // break to 16:00
-        st = tickAt(st, 16, 0);
-        compare(st.phase, "wait");
-        compare(st.continueEnabled, true);
-        compare(effectTypes(st), []);
-    }
-
-    function test_eod_blockStartedManuallyAfter1700_runsNormally() {
-        var st = startedAt(18, 0);
-        st = tickAt(st, 18, 50);
-        compare(st.phase, "break");
-        compare(st.completedBlocks, 1);
-        st = tickAt(st, 19, 0);
-        compare(st.phase, "wait");
-        compare(st.continueEnabled, true);
-        st = Machine.handle(st, { type: "continue" }, localAt(19, 5));
+    function test_target_reachedMidBreak_delayKeepsTheDayLast() {
+        var brk = rawBreak(localAt(9, 50), localAt(9, 55), {
+            workDay: Machine.dayKey(dayAnchor.getTime()),
+            workedMs: Machine.WORK_TARGET_MS,
+            workTargetReachedAt: localAt(9, 52)
+        });
+        var st = Machine.handle(brk, { type: "delayBreak" }, localAt(9, 53));
         compare(st.phase, "work");
-        compare(st.phaseStartedAt, localAt(19, 5));
-    }
-
-    function test_eod_blockStartedAfter1700_stopsAtNextDays1700() {
-        // Crossing is judged from the start instant, across midnight too.
-        var st = startedAt(18, 0, { label: "x", workMin: 1400, breakMin: 10 }); // ends 17:20 next day
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
-        compare(Machine.handle(st, { type: "tick" }, atLocal(nextDay, 16, 59)).phase, "work");
-        st = Machine.handle(st, { type: "tick" }, atLocal(nextDay, 17, 20));
-        compare(st.phase, "idle");
-        var shorter = startedAt(18, 0, { label: "y", workMin: 1000, breakMin: 10 }); // ends 10:40 next day
-        compare(Machine.handle(shorter, { type: "tick" }, atLocal(nextDay, 10, 40)).phase, "break");
-    }
-
-    function test_eod_sleepCascade_workExpired1650_breakCrosses_idle() {
-        var st = startedAt(16, 0); // work ends 16:50, break to 17:00
-        st = tickAt(st, 20, 0);    // woke up at 20:00
+        compare(st.phaseStartedAt, localAt(9, 50), "the delayed phase keeps its start");
+        st = Machine.tick(st, localAt(9, 58));
         assertIdleClean(st);
-        compare(effectTypes(st).slice(-2), ["hideOverlay", "notifyEndOfDay"]);
-        compare(st.completedBlocks, 0);
     }
 
-    function test_eod_sleepCascade_workCrossed_goesStraightToIdle() {
-        var st = tickAt(startedAt(16, 30), 23, 0);
+    function test_target_startBreakNowInTheTargetBlock_endsTheDay() {
+        var st = Machine.handle(reachedBlock(), { type: "startBreakNow" }, localAt(9, 30));
         assertIdleClean(st);
-        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]); // desk chime first
-    }
-
-    function test_eod_sleepCascade_noCrossing_isUnchanged() {
-        var st = tickAt(startedAt(8, 0), 12, 0); // break 08:50-09:00, waiting since
-        compare(st.phase, "wait");
-        compare(st.continueEnabled, true);
-    }
-
-    function test_eod_legacyStateWithoutPhaseStart_behavesAsBefore() {
-        var legacy = Object.assign({}, startedAt(16, 30), { phaseStartedAt: 0 });
-        var st = tickAt(legacy, 17, 20);
-        compare(st.phase, "break");
-        st = tickAt(st, 17, 30);
-        compare(st.phase, "wait");
-    }
-
-    function test_eod_delayedWorkCrossing_stopsAtItsEnd() {
-        var st = startedAt(16, 0, { label: "25/5", workMin: 25, breakMin: 5 });
-        st = Machine.handle(st, { type: "startBreakNow" }, localAt(16, 52)); // break to 16:57
-        st = Machine.handle(st, { type: "delayBreak" }, localAt(16, 55));     // work to 17:00
-        compare(st.phase, "work");
-        compare(st.phaseStartedAt, localAt(16, 55));
-        st = tickAt(st, 17, 0);
-        compare(st.phase, "idle");
         compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
     }
 
-    function test_eod_delayAfterCrossedBreak_keepsTheCrossing() {
-        var st = tickAt(startedAt(16, 5), 16, 55);   // break to 17:05
-        st = Machine.handle(st, { type: "delayBreak" }, localAt(17, 2)); // work to 17:07
-        compare(st.phaseStartedAt, localAt(16, 55), "the crossed phase's start is kept");
-        st = Machine.handle(st, { type: "delayBreak" }, localAt(17, 6)); // extend again, 17:11
-        st = tickAt(st, 17, 11);
-        compare(st.phase, "idle");
-    }
-
-    function test_eod_delayedWorkBeforeHours_breaksNormally() {
-        var st = tickAt(startedAt(10, 0), 10, 50);
-        st = Machine.handle(st, { type: "delayBreak" }, localAt(10, 52));
-        st = tickAt(st, 10, 57);
+    function test_target_startBreakNowBeforeTheTarget_isAnOrdinaryBreak() {
+        var st = Machine.handle(dayWork(quietBlock(9, 0), 100 * min, 0, 0),
+                                { type: "startBreakNow" }, localAt(9, 30));
         compare(st.phase, "break");
+        compare(st.completedBlocks, 1);
     }
 
-    function test_eod_startBreakNow_afterCrossing_endsTheDay() {
-        var st = startedAt(16, 30);
-        var early = Machine.handle(st, { type: "startBreakNow" }, localAt(16, 40));
-        compare(early.phase, "break", "before 17:00 it is an ordinary early break");
-        var late = Machine.handle(st, { type: "startBreakNow" }, localAt(17, 5));
-        assertIdleClean(late);
-        compare(effectTypes(late), ["chime", "notifyEndOfDay"]);
-    }
-
-    function test_eod_pausedBlock_resumedBefore1700_endingPast1700_stops() {
-        var st = startedAt(16, 30);                                          // 50 min
-        st = Machine.handle(st, { type: "screenLocked" }, localAt(16, 40));  // 40 min left
-        st = tickAt(st, 16, 45);
-        compare(st.phase, "work", "a paused block never expires");
-        st = Machine.handle(st, { type: "screenUnlocked" }, localAt(16, 50)); // ends 17:30
-        st = tickAt(st, 17, 30);
-        compare(st.phase, "idle");
-    }
-
-    function test_eod_pausedBlock_resumedAfter1700_runsNormally() {
-        var st = startedAt(16, 30);
-        st = Machine.handle(st, { type: "screenLocked" }, localAt(16, 40));
-        st = Machine.handle(st, { type: "screenUnlocked" }, localAt(18, 0)); // ends 18:40
-        compare(st.phaseStartedAt, localAt(18, 0));
-        st = tickAt(st, 18, 40);
-        compare(st.phase, "break");
-    }
-
-    function test_eod_pausedBlock_resumedNextMorning_runsNormally() {
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
-        var st = startedAt(10, 0);
-        st = Machine.handle(st, { type: "screenLocked" }, localAt(10, 10));
-        st = Machine.handle(st, { type: "screenUnlocked" }, atLocal(nextDay, 9, 0)); // 40 min left
-        st = Machine.handle(st, { type: "tick" }, atLocal(nextDay, 9, 40));
-        compare(st.phase, "break");
-    }
-
-    function test_eod_garbagePhaseStart_isIgnored() {
-        // Not a finite positive number, after the deadline, or > 48 h old:
-        // unknown → the rule is off and a block ending past 17:00 gets its Break.
-        var base = startedAt(16, 30); // ends 17:20
-        var bad = [1, "abc", NaN, -5, null, undefined, "1767225600000",
-                   Infinity, localAt(18, 0), localAt(16, 30) - 49 * 3600 * 1000];
-        var st = null;
-        for (let i = 0; i < bad.length; i++) {
-            st = Object.assign({}, base, { phaseStartedAt: bad[i] });
-            st = tickAt(st, 17, 20);
-            compare(st.phase, "break", "phaseStartedAt " + String(bad[i]));
-        }
-        // 47 h old is still trusted: a plausible (if long) phase.
-        var ok = Object.assign({}, base, { phaseStartedAt: localAt(16, 30) - 47 * 3600 * 1000 });
-        compare(tickAt(ok, 17, 20).phase, "idle");
-    }
-
-
-    function test_eod_dueDeskPromptSurvivesTheDayEnd() {
-        // SPEC-006: the day's end does not touch the Desk Clock. The prompt that
-        // came due inside the block stays up until acknowledged, and the Desk Clock
-        // keeps counting in idle.
-        var st = tickAt(startedAt(16, 30), 17, 20);
-        compare(st.phase, "idle");
-        compare(st.deskDue, true);
-        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]);
-        var acked = Machine.handle(st, { type: "deskAck" }, localAt(17, 21));
-        compare(acked.deskPosture, "stand");
-        compare(acked.deskDeadline, localAt(17, 21) + 20 * min);
-    }
-
-    function test_eod_afterStop_manualStartWorksNormally() {
-        var st = tickAt(startedAt(16, 30), 17, 20);
+    function test_target_manualStartAfterTheDayEnded_runsNormallyWithABreak() {
+        var st = Machine.tick(reachedBlock(), localAt(9, 50));
+        assertIdleClean(st);
         st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, localAt(17, 30));
         compare(st.phase, "work");
-        st = tickAt(st, 18, 20);
-        compare(st.phase, "break");
+        compare(st.phaseStartedAt, localAt(17, 30));
+        st = Machine.tick(st, localAt(18, 20));
+        compare(st.phase, "break", "a block started by hand is not the day's last");
+        compare(st.completedBlocks, 1);
     }
 
-    function test_eod_disableClearsPhaseStart() {
-        var st = Machine.handle(startedAt(16, 30), { type: "disable" }, localAt(16, 40));
+    function test_target_pausedBlockReachedBeforeTheLock_endsTheDayAfterResume() {
+        var st = Machine.handle(reachedBlock(), { type: "screenLocked" }, localAt(9, 20));
+        compare(st.paused, true);
+        compare(st.pausedRemainingMs, 30 * min);
+        st = Machine.handle(st, { type: "screenUnlocked" }, localAt(10, 0));
+        compare(st.phaseStartedAt, localAt(9, 0), "the resumed block keeps its start");
+        compare(st.deadline, localAt(10, 30));
+        st = Machine.tick(st, localAt(10, 30));
+        assertIdleClean(st);
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+    }
+
+    function test_target_nextDay_clearsTheTargetAndTheFirstBlockBreaks() {
+        var ended = Machine.tick(reachedBlock(), localAt(9, 50));
+        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        var morning = accrueStep(ended, atLocal(nextDay, 8, 59), atLocal(nextDay, 9, 0), false);
+        compare(morning.workDay, Machine.dayKey(nextDay));
+        compare(morning.workedMs, 0);
+        compare(morning.workTargetReachedAt, 0, "a new day clears the target");
+        var st = Machine.handle(morning, { type: "startPreset", preset: defaultPreset() }, atLocal(nextDay, 9, 0));
+        st = Machine.tick(st, atLocal(nextDay, 9, 50));
+        compare(st.phase, "break", "the next day's first block is not the day's last");
+    }
+
+    function test_target_legacyPhaseStartZero_ruleIsOff() {
+        var legacy = Machine.decorate(Object.assign({}, dayWork(quietBlock(9, 0), 0, 0, 0), {
+            phaseStartedAt: 0, workTargetReachedAt: localAt(9, 11)
+        }));
+        var st = Machine.tick(legacy, localAt(9, 50));
+        compare(st.phase, "break", "an unknown start keeps the old behavior");
+    }
+
+    function test_target_garbageInstants_ruleIsOff() {
+        var block = dayWork(quietBlock(9, 0), 0, 0, 0);
+        [NaN, "abc", -5, localAt(9, 30), Infinity, null].forEach(function (since) {
+            var st = Machine.decorate(Object.assign({}, block, {
+                phaseStartedAt: since, workTargetReachedAt: localAt(9, 11)
+            }));
+            compare(Machine.tick(st, localAt(9, 50)).phase, "break", "phaseStartedAt=" + since);
+        });
+        ["soon", NaN, -1, Infinity].forEach(function (reached) {
+            var st = Machine.decorate(Object.assign({}, block, { workTargetReachedAt: reached }));
+            compare(Machine.tick(st, localAt(9, 50)).phase, "break", "workTargetReachedAt=" + reached);
+        });
+    }
+
+    function test_target_restoredSnapshot_endsTheDay() {
+        // The restore shape: a raw Work Block with its persisted start and target instant.
+        var raw = Machine.decorate({
+            phase: "work", deadline: localAt(9, 50),
+            preset: { label: "50/5", workMin: 50, breakMin: 5 },
+            completedBlocks: 0, cycleLength: 4, cycleDay: "", pendingBreak: false,
+            continueEnabled: false, largeBreak: false, deskEnabled: false,
+            phaseStartedAt: localAt(9, 0), workDay: Machine.dayKey(dayAnchor.getTime()),
+            workedMs: Machine.WORK_TARGET_MS, workTargetReachedAt: localAt(9, 11),
+            lastAccrueAt: 0, effects: []
+        });
+        assertIdleClean(Machine.tick(raw, localAt(9, 50)));
+    }
+
+    function test_target_sleepCascade_reachedInTheBlock_endsOnWake() {
+        var st = Machine.tick(reachedBlock(), localAt(12, 0));
+        assertIdleClean(st);
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
+    }
+
+    function test_target_deskPromptSurvivesTheDayEnd() {
+        // The Desk Clock is independent: its prompt due inside the block stays up.
+        var block = Machine.handle(freshState(), { type: "startPreset", preset: defaultPreset() }, localAt(9, 0));
+        block = accrueStep(dayWork(block, Machine.WORK_TARGET_MS - min, 0, 0),
+                           localAt(9, 10), localAt(9, 12), true);
+        var st = Machine.tick(block, localAt(9, 50));
+        assertIdleClean(st);
+        compare(st.deskDue, true);
+        compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]);
+        var acked = Machine.handle(st, { type: "deskAck" }, localAt(9, 51));
+        compare(acked.deskPosture, "stand");
+        compare(acked.deskDeadline, localAt(9, 51) + 20 * min);
+    }
+
+    function test_target_disableClearsThePhaseStart() {
+        var st = Machine.handle(quietBlock(16, 30), { type: "disable" }, localAt(16, 40));
         compare(st.phaseStartedAt, 0);
         st = Machine.handle(st, { type: "enable" }, localAt(16, 50));
         compare(st.phaseStartedAt, localAt(16, 50));
+    }
+
+    function test_target_instantIsRecordedOnce() {
+        var st = accrueStep(reachedBlock(), localAt(9, 12), localAt(9, 14), true);
+        compare(st.workTargetReachedAt, localAt(9, 11), "the first crossing stays");
+    }
+
+    // --- SPEC-007 Part A: Work Minutes ---
+
+    function test_work_parseWorkApps_trimsLowercasesAndDropsEmptyNames() {
+        var list = Machine.parseWorkApps(" Code , ,KONSOLE,zen ,");
+        compare(list.length, 3);
+        compare(list[0], "code");
+        compare(list[1], "konsole");
+        compare(list[2], "zen");
+        compare(Machine.parseWorkApps(null).length, 0);
+        compare(Machine.parseWorkApps(undefined).length, 0);
+        compare(Machine.parseWorkApps("  , ,").length, 0);
+    }
+
+    function test_work_defaultWorkApps_isTheFifteenSeeds() {
+        var list = Machine.parseWorkApps(Machine.DEFAULT_WORK_APPS);
+        compare(list.length, 15);
+        compare(list[0], "code");
+        compare(list[14], "libreoffice");
+        verify(list.indexOf("zen") >= 0 && list.indexOf("firefox") >= 0);
+    }
+
+    function test_work_isWorkApp_matchesTheIdOrItsLastDottedPart() {
+        var list = Machine.parseWorkApps(Machine.DEFAULT_WORK_APPS);
+        verify(Machine.isWorkApp("konsole", list));
+        verify(Machine.isWorkApp("org.kde.konsole", list), "the last dotted part");
+        verify(Machine.isWorkApp("app.zen_browser.zen", list), "zen matches its last part");
+        verify(Machine.isWorkApp("org.kde.konsole.desktop", list), ".desktop is stripped first");
+        verify(Machine.isWorkApp("Firefox", list), "case-insensitive");
+        verify(Machine.isWorkApp("org.mozilla.firefox", list));
+        verify(!Machine.isWorkApp("konsole-helper", list), "no prefix match");
+        verify(!Machine.isWorkApp("org.kde.discover", list));
+    }
+
+    function test_work_isWorkApp_emptyListAndUnknownIdsNeverMatch() {
+        var list = Machine.parseWorkApps(Machine.DEFAULT_WORK_APPS);
+        verify(!Machine.isWorkApp("code", []), "an empty list matches nothing");
+        verify(!Machine.isWorkApp("code", null));
+        verify(!Machine.isWorkApp("", list), "an empty id is never a work app");
+        verify(!Machine.isWorkApp(undefined, list));
+    }
+
+    function test_work_accruesInAWorkBlockInAWorkApp() {
+        var st = accrueStep(quietBlock(9, 0), localAt(9, 10), localAt(9, 11), true);
+        compare(st.workedMs, min);
+        compare(st.lastAccrueAt, localAt(9, 11));
+        compare(st.workTargetReachedAt, 0);
+    }
+
+    function test_work_doesNotAccrueOutsideAWorkBlock() {
+        // Idle, a Break, the finished-break wait and Disabled never count.
+        var states = [freshState(), startBreak(),
+                      Machine.handle(startBreak(), { type: "tick" }, t0 + 61 * min),
+                      Machine.handle(start50x10(), { type: "disable" }, t0 + 10 * min)];
+        states.forEach(function (s) {
+            var st = accrueStep(s, t0 + 10 * min, t0 + 11 * min, true);
+            compare(st.workedMs, 0, "phase " + s.phase);
+        });
+    }
+
+    function test_work_doesNotAccrueWhilePausedOrInANonWorkApp() {
+        var locked = Machine.handle(quietBlock(9, 0), { type: "screenLocked" }, localAt(9, 10));
+        compare(accrueStep(locked, localAt(9, 10), localAt(9, 11), true).workedMs, 0,
+                "a locked, paused block");
+        compare(accrueStep(quietBlock(9, 0), localAt(9, 10), localAt(9, 11), false).workedMs, 0,
+                "a non-work app");
+    }
+
+    function test_work_firstCallAfterAStartOnlyRecordsTheInstant() {
+        var st = Machine.accrueWork(quietBlock(9, 0), localAt(9, 11), true);
+        compare(st.workedMs, 0);
+        compare(st.lastAccrueAt, localAt(9, 11));
+    }
+
+    function test_work_oneCallCreditsAtMostTwoMinutes() {
+        var st = accrueStep(quietBlock(9, 0), localAt(9, 0), localAt(9, 10), true);
+        compare(st.workedMs, 120000);
+    }
+
+    function test_work_breakTimeAfterTheDeadlineNeverCounts() {
+        // The block's deadline is 9:50: a tick at 10:05 credits only up to 9:50.
+        var st = accrueStep(quietBlock(9, 0), localAt(9, 49, 30), localAt(10, 5), true);
+        compare(st.workedMs, 30000);
+    }
+
+    function test_work_accrualStartsAtTheBlocksOwnStart() {
+        // The block starts at 9:10:30: the idle second before it does not count.
+        var st = accrueStep(quietBlock(9, 10, null, 30), localAt(9, 10, 0), localAt(9, 11, 0), true);
+        compare(st.workedMs, 30000);
+    }
+
+    function test_work_newDayResetsTheTotalAndTheTarget() {
+        var yesterday = Machine.dayKey(dayAnchor.getTime() - 24 * 3600 * 1000);
+        var old = Machine.decorate(Object.assign({}, quietBlock(9, 0), {
+            workDay: yesterday, workedMs: Machine.WORK_TARGET_MS,
+            workTargetReachedAt: localAt(8, 0), lastAccrueAt: localAt(9, 10)
+        }));
+        var st = Machine.accrueWork(old, localAt(9, 11), true);
+        compare(st.workDay, Machine.dayKey(dayAnchor.getTime()));
+        compare(st.workedMs, min, "the new day starts from zero");
+        compare(st.workTargetReachedAt, 0);
+    }
+
+    function test_work_countsOnlySinceLocalMidnight() {
+        var nextMidnight = dayAnchor.getTime() + 24 * 3600 * 1000;
+        var block = quietBlock(23, 0, { label: "long", workMin: 1400, breakMin: 5 });
+        var st = accrueStep(block, localAt(23, 59, 30), nextMidnight + 30000, true);
+        compare(st.workDay, Machine.dayKey(nextMidnight));
+        compare(st.workedMs, 30000, "only the minutes since local midnight count");
+    }
+
+    function test_work_targetDeadlineClamp_recordsNoLaterThanTheBlockEnd() {
+        var block = dayWork(quietBlock(9, 0), Machine.WORK_TARGET_MS - 10 * 1000, 0, 0);
+        var st = accrueStep(block, localAt(9, 49, 0), localAt(9, 55), true);
+        compare(st.workedMs, Machine.WORK_TARGET_MS + 50000);
+        compare(st.workTargetReachedAt, localAt(9, 49, 10));
+    }
+
+    function test_work_badInputsAreTreatedAsZero() {
+        var poisoned = Machine.decorate(Object.assign({}, quietBlock(9, 0),
+                                                      { workedMs: NaN, lastAccrueAt: "soon" }));
+        var first = Machine.accrueWork(poisoned, localAt(9, 11), true);
+        compare(first.workedMs, 0, "an unreadable instant starts over");
+        var st = accrueStep(poisoned, localAt(9, 10), localAt(9, 11), true);
+        compare(st.workedMs, min, "a NaN total reads as zero");
+        verify(Machine.accrueWork(st, NaN, true) === st, "a non-finite now changes nothing");
+    }
+
+    function test_work_accrualAloneEmitsNoEffects() {
+        var block = Object.assign({}, quietBlock(9, 0), {
+            lastAccrueAt: localAt(9, 10), effects: [{ type: "chime" }]
+        });
+        compare(Machine.accrueWork(block, localAt(9, 11), true).effects.length, 0);
+    }
+
+    function test_work_isPure_theInputIsNotMutated() {
+        var before = dayWork(quietBlock(9, 0), 5 * min, 0, localAt(9, 10));
+        var after = Machine.accrueWork(before, localAt(9, 11), true);
+        compare(after.workedMs, 6 * min);
+        compare(before.workedMs, 5 * min, "the input is not mutated");
+        compare(before.lastAccrueAt, localAt(9, 10));
+    }
+
+    function test_work_workInfo_isTodaysTotalOnly() {
+        var st = dayWork(freshState(), 312.5 * min, 0, 0);
+        var today = Machine.workInfo(st, dayAnchor.getTime());
+        compare(today.workedMs, 312.5 * min);
+        compare(today.targetMs, Machine.WORK_TARGET_MS);
+        compare(today.reached, false);
+        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        compare(Machine.workInfo(st, nextDay).workedMs, 0, "another day reads as zero");
+        compare(Machine.workInfo(dayWork(freshState(), Machine.WORK_TARGET_MS, localAt(9, 11), 0),
+                                 dayAnchor.getTime()).reached, true);
+    }
+
+    function test_work_formatHm_isHoursAndWholeMinutes() {
+        compare(Machine.formatHm(312.5 * min), "5:12");
+        compare(Machine.formatHm(480 * min), "8:00");
+        compare(Machine.formatHm(65 * min), "1:05");
+        compare(Machine.formatHm(59999), "0:00");
+        compare(Machine.formatHm(0), "0:00");
+        compare(Machine.formatHm(NaN), "0:00");
+        compare(Machine.formatHm(-5 * min), "0:00");
+    }
+
+    // --- SPEC-007 Part B: the state file's JSON (pure; the host writes it) ---
+
+    function test_workStateJson_writesTheContractShape() {
+        compare(Machine.workStateJson("2026-12-07", 18750000, 1765100000000),
+                '{"dayKey":"2026-12-07","workedMinutes":312.5,"updatedAt":1765100000000}');
+    }
+
+    function test_workStateJson_roundsMinutesToTwoDecimals() {
+        compare(Machine.workStateJson("2026-01-01", 74040, 5),
+                '{"dayKey":"2026-01-01","workedMinutes":1.23,"updatedAt":5}');
+        compare(Machine.workStateJson("2026-01-01", 1000, 5),
+                '{"dayKey":"2026-01-01","workedMinutes":0.02,"updatedAt":5}');
+        compare(Machine.workStateJson("2026-01-01", 0, 5),
+                '{"dayKey":"2026-01-01","workedMinutes":0,"updatedAt":5}');
+    }
+
+    function test_workStateJson_refusesAnInvalidDayKey() {
+        ["2026-1-07", "20261207", "", "2026-12-07\"}", "2026-12-07; rm -rf ~",
+         "2026-12-07'", "2026-12-07 ", null, undefined].forEach(function (day) {
+            compare(Machine.workStateJson(day, min, t0), "", "dayKey=" + day);
+        });
+    }
+
+    function test_workStateJson_refusesInvalidNumbers() {
+        [NaN, -1, Infinity, "abc", undefined].forEach(function (ms) {
+            compare(Machine.workStateJson("2026-12-07", ms, t0), "", "workedMs=" + ms);
+        });
+        compare(Machine.workStateJson("2026-12-07", min, NaN), "", "now is NaN");
+        compare(Machine.workStateJson("2026-12-07", min, -1), "", "now is negative");
+    }
+
+    function test_workStateJson_emitsOnlyShellSafeCharacters() {
+        var s = Machine.workStateJson("2026-12-07", 18750000, 1765100000000);
+        verify(s.length > 0);
+        // Letters and digits, the date's '-', the value's '.', and JSON punctuation only.
+        verify(/^[{}\[\]":,.\-0-9a-zA-Z]*$/.test(s), "unsafe character in " + s);
     }
 
     // --- SPEC-006 Part A: the Cycle resets every calendar day ---

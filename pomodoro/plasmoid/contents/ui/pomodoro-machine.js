@@ -19,14 +19,17 @@ var DESK_SIT_MINUTES_DEFAULT = 40;
 var DESK_STAND_MINUTES_DEFAULT = 20;
 var AUTO_START_MINUTES_DEFAULT = 5; // Presence window when the host supplies garbage
 
-// Working hours (SPEC-004): the fixed daily span during which Auto-start may
-// fire — 9:00 to 17:00 local time, every day, as minutes-of-day bounds.
-var WORKING_HOURS_START_MIN = 9 * 60;  // 540 — 9:00 local, inclusive
-var WORKING_HOURS_END_MIN = 17 * 60;   // 1020 — 17:00 local, exclusive
+// Working hours (SPEC-004, amended by SPEC-007): Auto-start may fire from 06:00
+// local time onward, every day, until today's Work target is reached. There is
+// no end hour.
+var WORKING_HOURS_START_MIN = 6 * 60;  // 360 — 06:00 local, inclusive
 
-// End-of-day stop (SPEC-005): a phase that crosses the local 17:00 instant
-// (WORKING_HOURS_END_MIN) is the day's last — when it ends the machine goes to
-// idle instead of starting the next phase.
+// Work Minutes (SPEC-007): a minute counts toward today's work while a Work Block
+// runs unpaused and the focused window is a Work App. The Work target is 8 h of
+// Work Minutes per local day; the phase running when it is reached is the day's last.
+var WORK_TARGET_MS = 8 * 60 * MIN;
+var WORK_ACCRUE_MAX_STEP_MS = 120000; // one accrual step credits at most 2 min
+var DEFAULT_WORK_APPS = "code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice";
 
 // Work-block presets (SPEC-006): exactly three slots, all editable, no add or
 // delete. These are the seeds: a garbage stored entry is replaced by the seed at
@@ -182,6 +185,12 @@ function initialState() {
         locked: false,
         paused: false,
         pausedRemainingMs: 0,
+        // Work Minutes (SPEC-007): today's total, the instant the Work target was
+        // reached (0 = not yet) and the last accrual instant (host-only, never persisted).
+        workDay: "",
+        workedMs: 0,
+        workTargetReachedAt: 0,
+        lastAccrueAt: 0,
         effects: []
     });
 }
@@ -240,8 +249,8 @@ function applyIntent(state, intent, now) {
         // work the user still owes. Resume it first (unlock), then end it.
         if (state.phase !== "work" || state.paused === true)
             return state;
-        // A block that already crossed 17:00 ends the day when the user ends
-        // it, exactly as if it had expired (SPEC-005).
+        // A block in which the Work target was reached ends the day when the user
+        // ends it, exactly as if it had expired (SPEC-005, judged by SPEC-007).
         if (crossedEndOfDay(state, now))
             return endOfDayFromWork(state);
         return enterBreak(state, now);
@@ -366,13 +375,13 @@ function autoStartWindowMinutes(v) {
     return Math.min(60, Math.max(1, n));
 }
 
-// True when the epoch-ms instant lies inside Working hours (SPEC-004), judged
-// on the local wall clock of that instant: [9:00, 17:00). No host dependency
-// beyond the standard date API; no config field — the hours are constants.
-function inWorkingHours(now) {
+// True when Auto-start may fire at the epoch-ms instant (SPEC-004 as amended by
+// SPEC-007): the local wall clock is at or after 06:00, and today's Work target
+// is not reached yet. There is no end hour. Standard date API only; no config.
+function inWorkingHours(state, now) {
     var d = new Date(now);
     var minutesOfDay = d.getHours() * 60 + d.getMinutes();
-    return minutesOfDay >= WORKING_HOURS_START_MIN && minutesOfDay < WORKING_HOURS_END_MIN;
+    return minutesOfDay >= WORKING_HOURS_START_MIN && !workTargetReached(state, now);
 }
 
 // The only automatic-start path (SPEC-003): sustained Presence from idle or
@@ -393,11 +402,10 @@ function presenceTick(state, now) {
         return state;
     if (now - since < autoStartWindowMinutes(state.autoStartMinutes) * MIN)
         return state;
-    // Working hours (SPEC-004): Auto-start fires only inside 9:00-17:00 local.
-    // A rejected tick leaves the Presence window open — presence accrued
-    // outside hours keeps counting, and a block started in-hours is never
-    // clipped by the hours' end.
-    if (!inWorkingHours(now))
+    // Working hours (SPEC-004, SPEC-007): Auto-start fires only from 06:00 local
+    // and only while today's Work target is unmet. A rejected tick leaves the
+    // Presence window open, so the first admissible tick fires.
+    if (!inWorkingHours(state, now))
         return state;
     var preset = normalizePreset(state.defaultPreset || DEFAULT_PRESET);
     var effects = [{ type: "notifyAutoStart",
@@ -431,9 +439,8 @@ function screenUnlocked(state, now) {
     st.effects = [];
     if (st.phase === "work" && st.paused === true) {
         st.paused = false;
-        // The resumed block is a fresh phase for the end-of-day rule (SPEC-005):
-        // only what runs from the resume instant can cross 17:00.
-        st.phaseStartedAt = now;
+        // The resumed block keeps its start: the Work target is judged on the block
+        // that reached it, paused or not (SPEC-007 Part D).
         st.deadline = now + Math.max(0, st.pausedRemainingMs);
         st.pausedRemainingMs = 0;
     }
@@ -456,8 +463,8 @@ function tick(state, now) {
         if (st.phase === "work" && now >= st.deadline) {
             var end = st.deadline;
             var before = deskSync(withEffects(st, []), end);
-            // End-of-day stop (SPEC-005): the block that crossed 17:00 ends the
-            // day — no Break starts, the machine goes idle.
+            // End-of-day stop (SPEC-005, judged by SPEC-007): the block in which
+            // the Work target was reached ends the day — no Break starts, idle.
             var afterWork = crossedEndOfDay(before, end)
                 ? endOfDayFromWork(before)
                 : enterBreak(before, end);
@@ -570,32 +577,144 @@ function deskInfo(state, now) {
     };
 }
 
-// First local 17:00 (WORKING_HOURS_END_MIN) strictly after the epoch-ms instant.
-function nextEndOfDay(after) {
-    var d = new Date(after);
-    var h = Math.floor(WORKING_HOURS_END_MIN / 60);
-    var m = WORKING_HOURS_END_MIN % 60;
-    var e = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m, 0, 0).getTime();
-    if (e <= after)
-        e = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, h, m, 0, 0).getTime();
-    return e;
+// Work Minutes (SPEC-007 Part A). A Work Minute is a minute of a Work Block that
+// runs unpaused while the focused window is a Work App. Pure: the host feeds the
+// focus answer on every tick.
+
+// Work App names: comma-separated, trimmed, lowercase; empty entries dropped.
+function parseWorkApps(str) {
+    var raw = (str === null || str === undefined) ? "" : String(str);
+    var out = [];
+    raw.split(",").forEach(function (part) {
+        var name = part.trim().toLowerCase();
+        if (name.length > 0)
+            out.push(name);
+    });
+    return out;
 }
 
-// A genuine phase never outlasts this; a start further back is corrupt state.
-var PHASE_START_MAX_AGE_MS = 48 * 60 * MIN;
+// True when the focused window's app id is a Work App: the lowercase id, minus a
+// trailing ".desktop", equals an entry, or its part after the last "." does
+// (org.kde.konsole → konsole, app.zen_browser.zen → zen). Unknown id → false.
+function isWorkApp(appId, list) {
+    if (typeof appId !== "string" || !Array.isArray(list))
+        return false;
+    var id = appId.trim().toLowerCase();
+    if (id.length > 8 && id.slice(-8) === ".desktop")
+        id = id.slice(0, -8);
+    if (id.length === 0)
+        return false;
+    var tail = id.slice(id.lastIndexOf(".") + 1);
+    for (var i = 0; i < list.length; i++) {
+        var entry = String(list[i]).trim().toLowerCase();
+        if (entry.length > 0 && (entry === id || entry === tail))
+            return true;
+    }
+    return false;
+}
 
-// True when the current phase began before a local 17:00 that is at or before
-// the instant `at` (its expiry, or "now" for a manual end). Only a phase that
-// CROSSES 17:00 qualifies: a phase begun after 17:00 reaches the next day's
-// 17:00 only if it runs past it. A start that is not a finite positive number,
-// lies after `at`, or is more than 48 h before it is unknown/corrupt → false.
+// Epoch ms of local midnight on the day the instant falls in.
+function localMidnight(ms) {
+    var d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
+}
+
+// Work Minutes accrual. Returns a NEW state (the input is not mutated). The host
+// calls it on every 1 s tick BEFORE tick(), so a Work target reached during a
+// block is recorded before that block's expiry is judged. It credits the interval
+// since the last accrual, but only the part inside a Work Block that runs unpaused
+// while the focused app is a Work App:
+//   - it starts at the latest of the last accrual, the block's start and local
+//     midnight, and ends at the earlier of now and the block's own deadline, so a
+//     Break never counts;
+//   - one call credits at most WORK_ACCRUE_MAX_STEP_MS, so a resume after sleep
+//     never back-fills the downtime.
+// A new local day resets the total and the target instant first. The first call
+// after a restart (lastAccrueAt 0) only records the instant. A non-finite or
+// non-positive `now` changes nothing.
+function accrueWork(state, now, focusedIsWorkApp) {
+    var t = Number(now);
+    if (!isFinite(t) || t <= 0)
+        return state;
+    var st = Object.assign({}, state);
+    var day = dayKey(t);
+    if (day !== st.workDay) {
+        st.workDay = day;
+        st.workedMs = 0;
+        st.workTargetReachedAt = 0;
+    }
+    var last = nonNegativeMs(state.lastAccrueAt);
+    if (st.phase === "work" && st.paused !== true && focusedIsWorkApp === true && last > 0 && t > last) {
+        var from = Math.max(last, nonNegativeMs(st.phaseStartedAt), localMidnight(t));
+        var to = nonNegativeMs(st.deadline) > 0 ? Math.min(t, st.deadline) : t;
+        var step = Math.min(to - from, WORK_ACCRUE_MAX_STEP_MS);
+        if (step > 0) {
+            var before = nonNegativeMs(st.workedMs);
+            st.workedMs = before + step;
+            // The Work target is recorded at its crossing instant inside this step,
+            // never later than the step's end, so it falls within the block that
+            // reached it (see crossedEndOfDay).
+            if (st.workedMs >= WORK_TARGET_MS && !(nonNegativeMs(st.workTargetReachedAt) > 0))
+                st.workTargetReachedAt = from + Math.max(0, Math.min(WORK_TARGET_MS - before, step));
+        }
+    }
+    st.lastAccrueAt = t;
+    st.effects = [];
+    return decorate(st);
+}
+
+// The Work target has been reached today (SPEC-007): the day's total is at least 8 h.
+function workTargetReached(state, now) {
+    return state.workDay === dayKey(now) && nonNegativeMs(state.workedMs) >= WORK_TARGET_MS;
+}
+
+// Today's Work Minutes for the popup and the state file: 0 on any other day.
+function workInfo(state, now) {
+    var today = state.workDay === dayKey(now);
+    return {
+        workedMs: today ? nonNegativeMs(state.workedMs) : 0,
+        targetMs: WORK_TARGET_MS,
+        reached: today && nonNegativeMs(state.workTargetReachedAt) > 0
+    };
+}
+
+// "h:mm" of a duration in ms, whole minutes floored: 312.5 min → "5:12".
+function formatHm(ms) {
+    var n = Number(ms);
+    var totalMin = (isFinite(n) && n > 0) ? Math.floor(n / MIN) : 0;
+    return Math.floor(totalMin / 60) + ":" + pad2(totalMin % 60);
+}
+
+// The state-file JSON (SPEC-007 Part B): {"dayKey","workedMinutes","updatedAt"}
+// with workedMinutes = workedMs / 60000 rounded to 2 decimals. Returns "" unless
+// every value is valid. The strict pattern below is the last gate: only digits,
+// '.', the date and the fixed keys can ever reach the shell.
+var WORK_STATE_JSON_RE = /^\{"dayKey":"\d{4}-\d{2}-\d{2}","workedMinutes":\d+(\.\d+)?,"updatedAt":\d+\}$/;
+function workStateJson(day, workedMs, now) {
+    var ms = Number(workedMs);
+    var at = Number(now);
+    if (typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day))
+        return "";
+    if (!isFinite(ms) || ms < 0 || !isFinite(at) || at < 0)
+        return "";
+    var minutes = Math.round(ms / 600) / 100;
+    var json = '{"dayKey":"' + day + '","workedMinutes":' + minutes
+        + ',"updatedAt":' + Math.floor(at) + '}';
+    return WORK_STATE_JSON_RE.test(json) ? json : "";
+}
+
+// End-of-day stop (SPEC-005, judged by SPEC-007 Part D): the phase running when
+// the Work target is reached is the day's last. True when the target instant lies
+// inside the phase: phaseStartedAt <= workTargetReachedAt <= at, where `at` is the
+// phase's expiry (or "now" for a manual end). A missing, non-finite or non-positive
+// instant is unknown → false, so a legacy snapshot keeps the old behavior.
 function crossedEndOfDay(state, at) {
-    var since = state.phaseStartedAt;
-    if (typeof since !== "number" || !isFinite(since) || since <= 0)
+    var since = nonNegativeMs(state.phaseStartedAt);
+    var reached = nonNegativeMs(state.workTargetReachedAt);
+    if (since <= 0 || reached <= 0)
         return false;
-    if (since > at || at - since > PHASE_START_MAX_AGE_MS)
-        return false;
-    return nextEndOfDay(since) <= at;
+    return reached >= since && reached <= at;
 }
 
 // Common idle landing of the end-of-day stop: nothing timing, nothing pending,
@@ -616,12 +735,12 @@ function endOfDay(state, effects) {
     return decorate(st);
 }
 
-// The Work Block that crossed 17:00 ended: no Break starts; the chime marks the block's end.
+// The Work Block in which the target was reached ended: no Break starts; the chime marks its end.
 function endOfDayFromWork(state) {
     return endOfDay(state, [{ type: "chime" }, { type: "notifyEndOfDay" }]);
 }
 
-// The Break that crossed 17:00 finished: skip the wait (and its Continue
+// The Break that ended the day finished: skip the wait (and its Continue
 // button) and take the overlay down.
 function endOfDayFromBreak(state) {
     return endOfDay(state, [{ type: "hideOverlay" }, { type: "notifyEndOfDay" }]);
@@ -672,8 +791,8 @@ function delayWork(state, now, extensionMs) {
     if (st.paused === true)
         st.pausedRemainingMs = Math.max(0, st.pausedRemainingMs) + extensionMs;
     st.pendingBreak = true;
-    // A phase already past 17:00 keeps its start, so the delayed work still
-    // counts as having crossed the day's end (SPEC-005); otherwise it starts now.
+    // A phase in which the Work target was reached keeps its start, so the delayed
+    // work still ends the day (SPEC-005/007); otherwise it starts now.
     st.phaseStartedAt = crossedEndOfDay(state, now) ? state.phaseStartedAt : now;
     st.completedBlocks = state.phase === "break"
         ? state.completedBlocks - 1   // the break never happened

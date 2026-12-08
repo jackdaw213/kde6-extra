@@ -319,42 +319,40 @@ Feature: Pomodoro panel widget
     Then a fresh Presence window opens
     And after the window Auto-start can fire again
 
-  Feature extension: Working-hours gate for Auto-start (SPEC-004)
+  Feature extension: Working-hours gate for Auto-start (SPEC-004, amended by SPEC-007)
 
   Scenario: Auto-start fires inside Working hours
     Given the widget is idle and auto-start is on with a 5 minute window
     When the Presence window elapses at 10:00 local time
     Then a Work Block of the Default Preset starts
 
-  Scenario: Auto-start does not fire outside Working hours
+  Scenario: Auto-start does not fire before 06:00
     Given the widget is idle and auto-start is on with a 5 minute window
-    When the Presence window elapses at 08:00 local time
+    When the Presence window elapses at 05:59 local time
     Then no Work Block starts
     And the Presence window stays open
 
-  Scenario: Presence accrued before 9:00 counts
+  Scenario: Presence accrued before 06:00 counts
     Given the widget is idle and auto-start is on with a 5 minute window
-    When the session unlocks at 08:56 local time
-    And the Presence window has elapsed by 09:00 local time
-    Then a Work Block of the Default Preset starts at 09:00
+    When the session unlocks at 05:58 local time
+    And the Presence window has elapsed by 06:03 local time
+    Then a Work Block of the Default Preset starts at 06:03
 
-  Scenario: The 17:00 edge is exclusive and defers to the next morning
+  Scenario: The Working hours have no evening end
     Given the widget is idle and auto-start is on with a 5 minute window
     When the Presence window elapses at 17:00 local time
-    Then no Work Block starts
-    When the window is still elapsed the next morning at 09:00 local time
     Then a Work Block of the Default Preset starts
 
-  Scenario: A block started before 17:00 is not clipped
+  Scenario: A block started late in the day is not clipped
     Given the Presence window elapses at 16:59 local time
     Then the Work Block starts with its full work length
-    And it is not cut short when 17:00 passes
+    And it is not cut short by the hour
 
-  Scenario: The re-armed Disabled path respects Working hours
+  Scenario: The re-armed Disabled path respects 06:00
     Given I chose "Disable for now" and the session has since locked once
-    When the Presence window elapses at 20:00 local time
+    When the Presence window elapses at 05:30 local time
     Then no Work Block starts
-    When the window is still elapsed at 09:00 the next morning
+    When the window is still elapsed at 06:00 local time
     Then a Work Block of the Default Preset starts
 
   Scenario: The gate applies every day
@@ -362,68 +360,162 @@ Feature: Pomodoro panel widget
     When the Presence window elapses on a Saturday at 10:00 local time
     Then a Work Block of the Default Preset starts
 
+  Scenario: Auto-start stops for the day once the Work target is reached
+    Given the day's Work Minutes have reached 8 hours
+    When the Presence window elapses at 10:00 local time
+    Then no Work Block starts
+    And the Presence window stays open
+
   Scenario: Manual starts ignore the gate
-    Given the widget is idle at any hour outside Working hours
+    Given the widget is idle at any hour, before 06:00 or after the Work target
     When I click a preset, Enable, Continue, Skip, or Delay
     Then the action works exactly as it does inside Working hours
 
-# --- End-of-day stop (SPEC-005) ---
+# --- End-of-day stop (SPEC-005, judged by the Work target under SPEC-007) ---
 
-  Scenario: A Work Block that crosses 17:00 finishes, then the timer stops
-    Given a 50 minute Work Block started at 16:30 local time
-    When 17:00 passes
-    Then the Work Block keeps running
-    When the Work Block expires at 17:20
+  Scenario: The Work Block in which the target is reached finishes, then the timer stops
+    Given a 50 minute Work Block started at 09:00 local time with the day's Work Minutes at 7 hours 59 minutes
+    When the target is reached at 09:01 and the Work Block expires at 09:50
     Then no Break starts
     And the timer is idle
-    And a notification says the timer stopped for the day
+    And a notification says "8 hours done — Pomodoro stopped."
 
-  Scenario: A Break that crosses 17:00 finishes, then the timer stops
-    Given a Break running from 16:55 to 17:05
+  Scenario: A Work Block that reaches the target in its last second ends the day
+    Given a 50 minute Work Block whose Work Minutes reach 8 hours in its final second
+    When the Work Block expires
+    Then no Break starts and the timer is idle
+
+  Scenario: A Work Block that never reaches the target breaks as usual
+    Given a Work Block with 7 hours 30 minutes of Work Minutes counted that day
+    When the Work Block expires without reaching 8 hours
+    Then a Break starts and the Cycle advances
+
+  Scenario: A Break in which the target is reached ends the day
+    Given a Break that began at the instant the Work Block expired, with the target reached at that instant
     When the Break finishes
     Then the timer is idle instead of waiting for Continue
     And the overlay is hidden
-    And a notification says the timer stopped for the day
 
-  Scenario: A Work Block ending exactly at 17:00 stops the day
-    Given a 50 minute Work Block started at 16:10 local time
-    When the Work Block expires at 17:00
-    Then no Break starts and the timer is idle
+  Scenario: Start break now inside the target block ends the day
+    Given the target was reached in the running Work Block
+    When I choose "Start break now"
+    Then the timer is idle and a notification says the day is done
 
-  Scenario: A phase that ends before 17:00 behaves as usual
-    Given a Break running from 15:50 to 16:00
-    When the Break finishes
-    Then the finished-break wait begins with Continue enabled
+  Scenario: Start break now before the target is an ordinary break
+    Given the target has not been reached in the running Work Block
+    When I choose "Start break now"
+    Then a Break starts as usual
 
-  Scenario: A block started by hand after 17:00 runs normally
-    Given I start a Work Block by hand at 18:00 local time
-    When it expires
+  Scenario: A block started by hand after the day ended runs normally
+    Given the timer stopped for the day after the target was reached
+    When I start a Work Block by hand at 17:30 local time
+    And it expires at 18:20
     Then a Break starts
     And when the Break finishes the finished-break wait begins
 
-  Scenario: A sleep across 17:00 settles on idle
-    Given a 50 minute Work Block started at 16:00 local time
-    And the session sleeps until 20:00
-    When the machine wakes
-    Then the Work Block's Break ran until 17:00 and the timer is idle
-    And the overlay is hidden
+  Scenario: A Paused Work Block that reached the target before the lock ends the day on resume
+    Given a Work Block in which the target was reached at 09:11, locked at 09:20 with 30 minutes left
+    When the session unlocks at 10:00
+    Then the block resumes with its original start
+    And when it expires at 10:30 the timer is idle and no Break starts
 
-  Scenario: Delaying a Break past 17:00 still stops at the end of the delay
-    Given a Break running from 16:55 to 17:05
-    When I Delay Break at 17:02
-    Then work resumes, and when it expires no Break starts and the timer is idle
+  Scenario: A sleep across the target settles on idle
+    Given a Work Block in which the target was reached expires while the session sleeps
+    When the machine wakes at 12:00
+    Then no Break starts and the timer is idle
+
+  Scenario: Delaying a Break in which the target was reached keeps the day's end
+    Given a Break in which the target was reached, which began at the Work Block's expiry
+    When I Delay Break
+    Then work resumes and when it expires no Break starts and the timer is idle
 
   Scenario: A restored phase with no recorded start keeps the old behavior
     Given a snapshot saved before the end-of-day rule existed
-    When its Work Block expires after 17:00
+    When its Work Block expires after the Work target was reached
     Then a Break starts as usual
 
-  Scenario: A Paused Work Block resumed after 17:00 runs normally
-    Given a Work Block started at 16:30 and paused by a Screen lock at 16:40
-    When the session unlocks at 18:00
-    Then the block resumes as a fresh phase and its Break starts at its end
+  Scenario: The next day's first block is not the day's last
+    Given the timer stopped for the day after the target was reached
+    When the next local day begins and I start a Work Block at 09:00
+    Then the day's Work Minutes start from zero and a Break starts when the block expires
 
   Scenario: Ending the day restarts the Cycle
     Given the Cycle has counted Breaks earlier in the day
     When the end-of-day stop sends the timer to idle
     Then the next day's first Break is the first of a fresh Cycle
+
+# --- Work Minutes (SPEC-007) ---
+
+  Feature extension: Work Minutes and the work-state file (SPEC-007)
+
+  Scenario: Focused time in a Work App during a Work Block is a Work Minute
+    Given a Work Block is running unpaused and the focused window is "konsole"
+    When a minute passes
+    Then the day's Work Minutes grow by one minute
+
+  Scenario: Focused time in another app is not a Work Minute
+    Given a Work Block is running and the focused window is "org.example.chat"
+    When a minute passes
+    Then the day's Work Minutes do not change
+
+  Scenario: An app id matches by its last dotted part
+    Given the Work apps list contains "zen"
+    Then the focused app "app.zen_browser.zen" counts as a Work App
+
+  Scenario: Breaks, the finished-break wait, Idle and Disabled never count
+    Given the focused window is a Work App
+    When the timer is in a Break, in the finished-break wait, Idle, or Disabled
+    Then the day's Work Minutes do not change
+
+  Scenario: A locked screen pauses the Work Block, which then stops counting
+    Given a Work Block is running in a Work App
+    When the screen locks
+    Then the Work Block is paused and the day's Work Minutes do not change while it stays locked
+
+  Scenario: A long gap credits at most two minutes
+    Given the widget was suspended for an hour during a Work Block in a Work App
+    When it wakes
+    Then the day's Work Minutes grow by at most two minutes
+
+  Scenario: The Work Minutes start from zero each local day
+    Given yesterday's Work Minutes reached 8 hours
+    When the first minute of the new day passes
+    Then today's Work Minutes are counted from that minute only
+    And the Work target is no longer reached
+
+  Scenario: A restart never back-fills the downtime
+    Given the widget was not running for an hour
+    When it starts again during a Work Block in a Work App
+    Then no Work Minutes are added for the hour it was off
+
+  Scenario: The popup shows today's total against the target
+    Given the day's Work Minutes are 5 hours 12 minutes
+    When I open the popup
+    Then the line reads "Worked today 5:12 / 8:00"
+
+  Scenario: The Work apps list is edited on the settings page
+    Given the settings page is open
+    When I change the Work apps list and commit it
+    Then the list is stored as typed, trimmed, and matched in lowercase
+
+  Scenario: Missing focus detection is said plainly
+    Given the focused-app detection is unavailable
+    When I open the settings page
+    Then the hint reads "Focused-app detection unavailable: no Work Minutes are counted."
+
+  Scenario: The state file carries today's total
+    Given the day's Work Minutes are 312.5 minutes on 2026-12-07
+    When the total is written
+    Then "~/.local/state/pomodoro/work-today.json" holds {"dayKey":"2026-12-07","workedMinutes":312.5,"updatedAt":...}
+    And the file is replaced atomically
+
+  Scenario: The state file is written at startup, every 30 seconds while accruing, on a day change, and on reaching the target
+    Given the widget is running
+    Then the file is written after startup
+    And it is written at most every 30 seconds while Work Minutes accrue
+    And it is written again on a day change and when the Work target is reached
+
+  Scenario: A total from another day reads as zero
+    Given the state file's dayKey is not today
+    When a reader takes today's total from it
+    Then the total is zero

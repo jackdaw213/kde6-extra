@@ -1,5 +1,11 @@
 # SPEC 004: Working-hours gate for Auto-start
 
+> **Amended by SPEC-007** (`docs/SPEC-007-work-minutes-bridge.md`): the Working hours are no longer
+> 9:00 to 17:00. Auto-start may fire from **06:00** local time onward, every day, until the day's Work target
+> (8 h of Work Minutes) is reached. The 9:00, 17:00 and "outside hours" stories and scenarios below are
+> superseded; the rest of the policy stands: the gate applies at fire time, Presence accrued before the start
+> hour still counts, and manual starts are never gated. The current scenarios are in `features/pomodoro.feature`.
+
 Status: ready-for-agent
 Work item: 1996e4fc-2ef5-4d00-88cb-71772692183c (idea-to-ship)
 Glossary: `CONTEXT.md` ("Working hours", "Auto-start") · Parent spec: `docs/SPEC-003-presence-auto-start.md`

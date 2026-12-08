@@ -29,6 +29,8 @@ PlasmoidItem {
         autoStartEnabled: root.cfgAutoStartEnabled
         autoStartMinutes: root.cfgAutoStartMinutes
         lockSourceAvailable: root.lockSourceAvailable
+        workApps: root.cfgWorkApps
+        focusAvailable: root.focusAvailable
         // Card writes persist straight into the kcfg database; the cfg* bindings
         // echo them back so the row re-renders from the stored truth.
         // qmllint disable missing-property
@@ -39,6 +41,7 @@ PlasmoidItem {
         onDeskStandMinutesWritten: (minutes) => Plasmoid.configuration.deskStandMinutes = minutes
         onAutoStartEnabledWritten: (enabled) => Plasmoid.configuration.autoStartEnabled = enabled
         onAutoStartMinutesWritten: (minutes) => Plasmoid.configuration.autoStartMinutes = minutes
+        onWorkAppsWritten: (apps) => Plasmoid.configuration.workApps = apps
         // qmllint enable missing-property
     }
 
@@ -49,6 +52,11 @@ PlasmoidItem {
 
         property var state: Machine.initialState()
         property bool loaded: false
+        // Work Minutes host bookkeeping (SPEC-007): when the snapshot and the state file
+        // were last written for them, whether the total changed since, and a startup write.
+        property double workFlushedAt: 0
+        property bool workDirty: false
+        property bool workWritePending: false
         // The clock the Desk Clock and Cycle bindings read. Refreshed on every tick
         // and intent, so the popup text follows the machine's instant.
         property double now: Date.now()
@@ -127,6 +135,48 @@ PlasmoidItem {
             // qmllint enable unqualified
         }
 
+        // The popup's Work Minutes line (SPEC-007 Part A), e.g. "Worked today 5:12 / 8:00".
+        readonly property string workText: {
+            // qmllint disable unqualified
+            if (!controller.loaded)
+                return "";
+            var w = Machine.workInfo(controller.state, controller.now);
+            return i18n("Worked today %1 / %2", Machine.formatHm(w.workedMs), Machine.formatHm(w.targetMs));
+            // qmllint enable unqualified
+        }
+
+        // Work Minutes (SPEC-007 Parts A and B), run on every tick BEFORE the phase
+        // machine: a Work target reached inside a block is recorded before that block's
+        // expiry is judged. Accrual emits no effects.
+        function accrueWork(now) {
+            var before = controller.state;
+            var focused = Machine.isWorkApp(root.activeAppMonitor.appId, root.workAppsList);
+            var next = Machine.accrueWork(before, now, focused);
+            if (next === before)
+                return;
+            var accruedNow = next.workedMs !== before.workedMs;
+            var dayChanged = next.workDay !== before.workDay;
+            var reachedNow = !(before.workTargetReachedAt > 0) && next.workTargetReachedAt > 0;
+            controller.state = next;
+            if (accruedNow)
+                controller.workDirty = true;
+            // The snapshot and the state file are written at startup, on a day change, on
+            // reaching the target, at most every 30 s while accruing, and once more when
+            // accrual stops, so the file never trails the last Work Minute by more than that.
+            if (controller.workWritePending || dayChanged || reachedNow
+                    || (controller.workDirty && (!accruedNow || now - controller.workFlushedAt >= 30000)))
+                controller.flushWork(now);
+        }
+
+        function flushWork(now) {
+            controller.workFlushedAt = now;
+            controller.workDirty = false;
+            controller.workWritePending = false;
+            controller.persist();
+            var w = Machine.workInfo(controller.state, now);
+            root.workStateWriter.writeJson(Machine.workStateJson(Machine.dayKey(now), w.workedMs, now));
+        }
+
         function formatMs(ms) {
             var totalSec = Math.max(0, Math.floor(ms / 1000));
             var m = Math.floor(totalSec / 60);
@@ -159,6 +209,7 @@ PlasmoidItem {
                 return;
             var now = Date.now();
             controller.now = now;
+            controller.accrueWork(now);
             var next = Machine.tick(controller.state, now);
             if (next === controller.state)
                 return;
@@ -248,7 +299,11 @@ PlasmoidItem {
                 // reboot with its frozen remaining times (ADR-0003).
                 paused: controller.state.paused === true,
                 pausedRemainingMs: controller.state.pausedRemainingMs || 0,
-                autoStartArmed: controller.state.autoStartArmed === true
+                autoStartArmed: controller.state.autoStartArmed === true,
+                // Work Minutes (SPEC-007): today's total and when the Work target was reached.
+                workDay: controller.state.workDay || "",
+                workedMs: controller.state.workedMs || 0,
+                workTargetReachedAt: controller.state.workTargetReachedAt || 0
             });
         }
 
@@ -323,6 +378,13 @@ PlasmoidItem {
                 && isFinite(snap.phaseStartedAt) && snap.phaseStartedAt > 0;
             var validPausedRem = snap && typeof snap.pausedRemainingMs === "number"
                 && isFinite(snap.pausedRemainingMs) && snap.pausedRemainingMs >= 0;
+            // Work Minutes (SPEC-007): the day's total is trusted only with a valid day.
+            var validWorkDay = !!snap && typeof snap.workDay === "string"
+                && /^\d{4}-\d{2}-\d{2}$/.test(snap.workDay);
+            var validWorkedMs = !!snap && typeof snap.workedMs === "number"
+                && isFinite(snap.workedMs) && snap.workedMs >= 0;
+            var validReachedAt = !!snap && typeof snap.workTargetReachedAt === "number"
+                && isFinite(snap.workTargetReachedAt) && snap.workTargetReachedAt >= 0;
             // Pause fields only restore onto a Work Block; a work phase with no
             // active deadline is legal only while paused (ADR-0003).
             var paused = !!(snap && snap.paused === true && snap.phase === "work" && validPausedRem);
@@ -362,6 +424,12 @@ PlasmoidItem {
                     locked: false,
                     paused: paused,
                     pausedRemainingMs: paused ? snap.pausedRemainingMs : 0,
+                    // Work Minutes (SPEC-007): restored with a valid day. lastAccrueAt is never
+                    // persisted, so the first tick only records the instant (no back-fill).
+                    workDay: validWorkDay ? snap.workDay : "",
+                    workedMs: validWorkDay && validWorkedMs ? snap.workedMs : 0,
+                    workTargetReachedAt: validWorkDay && validReachedAt ? snap.workTargetReachedAt : 0,
+                    lastAccrueAt: 0,
                     effects: []
                 });
             } else {
@@ -379,6 +447,9 @@ PlasmoidItem {
             }
             controller.loaded = true;
             tick();
+            // Work Minutes: the snapshot and the state file are written on the next tick,
+            // when every host adapter is loaded.
+            controller.workWritePending = true;
             // A plasmashell restart mid-break, mid-wait or with a due desk prompt must
             // show the window again: the overlay follows the restored state.
             controller.syncOverlay();
@@ -410,6 +481,9 @@ PlasmoidItem {
     readonly property int cfgDeskStandMinutes: Plasmoid.configuration.deskStandMinutes
     readonly property bool cfgAutoStartEnabled: Plasmoid.configuration.autoStartEnabled
     readonly property int cfgAutoStartMinutes: Machine.autoStartWindowMinutes(Plasmoid.configuration.autoStartMinutes)
+    // Work Apps (SPEC-007): the configured list, parsed once per change.
+    readonly property string cfgWorkApps: Plasmoid.configuration.workApps
+    readonly property var workAppsList: Machine.parseWorkApps(cfgWorkApps)
     // qmllint enable missing-property
 
     // The three work presets as stored, normalized: a garbage entry re-seeds at its index.
@@ -555,6 +629,44 @@ PlasmoidItem {
     }
     readonly property var notifierBridge: notifierLoader.status === Loader.Ready && notifierLoader.item
         ? notifierLoader.item : notifierFallback
+
+    // Focused-app monitor behind a Loader (SPEC-007 Part A): the focused window's app id
+    // from the task manager. Without it no focused app is known, so no Work Minutes count.
+    Loader {
+        id: activeAppLoader
+        source: "ActiveAppMonitor.qml"
+        onStatusChanged: {
+            if (status === Loader.Error)
+                console.warn("pomodoro: focused-app monitor unavailable, no Work Minutes are counted");
+        }
+    }
+    QtObject {
+        id: activeAppFallback
+        readonly property string appId: ""
+        readonly property bool available: false
+    }
+    readonly property var activeAppMonitor: activeAppLoader.status === Loader.Ready && activeAppLoader.item
+        ? activeAppLoader.item : activeAppFallback
+    readonly property bool focusAvailable: activeAppMonitor.available === true
+
+    // Work-state file writer behind a Loader (SPEC-007 Part B):
+    // ~/.local/state/pomodoro/work-today.json. Without it the file is simply not written.
+    Loader {
+        id: workStateLoader
+        source: "WorkStateWriter.qml"
+        onStatusChanged: {
+            if (status === Loader.Error)
+                console.warn("pomodoro: work-state writer unavailable, work-today.json is not written");
+        }
+    }
+    QtObject {
+        id: workStateFallback
+        function writeJson(json) {
+            // The writer is unavailable: there is nothing to write.
+        }
+    }
+    readonly property var workStateWriter: workStateLoader.status === Loader.Ready && workStateLoader.item
+        ? workStateLoader.item : workStateFallback
 
     // The overlay lives in this process (LayerShellQt overlay surface); its buttons
     // call the controller directly — no IPC anywhere. Its visibility is derived

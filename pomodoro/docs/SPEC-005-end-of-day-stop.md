@@ -1,5 +1,12 @@
 # SPEC 005: End-of-day stop at 17:00
 
+> **Amended by SPEC-007** (`docs/SPEC-007-work-minutes-bridge.md`): the stop no longer triggers at 17:00.
+> The phase in which the day's **Work target** (8 h of Work Minutes) is reached is the day's last. Everything
+> else stands: a Work Block ends with no Break, a Break ends to Idle with no finished-break wait, a block
+> started by hand after the target runs normally, and the stop holds across sleep, lock and restart.
+> The 17:00 mechanics below (`WORKING_HOURS_END_MIN`, `crossedEndOfDay` on 17:00, the 48 h guard, the
+> resume-as-fresh-phase rule) are superseded. The notification now reads "8 hours done — Pomodoro stopped."
+
 Status: ready-for-agent
 Glossary: `CONTEXT.md` ("End-of-day stop", "Working hours") · Related: `docs/SPEC-004-working-hours-auto-start.md`
 

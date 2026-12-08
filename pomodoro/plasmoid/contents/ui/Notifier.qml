@@ -16,10 +16,10 @@ QtObject {
         send("Pomodoro started", "Work block " + presetLabel + " started automatically.");
     }
 
-    // End-of-day stop (SPEC-005): the timer went idle after the phase that
-    // crossed 17:00; nothing starts again until the user or Auto-start does.
+    // End-of-day stop (SPEC-005, judged by SPEC-007): the Work target was reached in
+    // the phase that just ended; the timer is idle until a manual start or tomorrow.
     function notifyEndOfDay() {
-        send("Pomodoro stopped", "Workday over — Pomodoro stopped.");
+        send("8 hours done — Pomodoro stopped.", "Today's Work Minutes reached the 8 h target.");
     }
 
     function send(summary, body) {

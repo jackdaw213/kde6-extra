@@ -22,7 +22,8 @@ An enforced Pomodoro timer as a Plasma 6 panel widget. Work Blocks expire into a
 - **Presence auto-start and lock-paused work** (SPEC-003): an unlocked session is *Presence*. After the configurable Presence window (default 5 minutes, 1–60 in the settings page) with no timing phase, a Work Block of the Default Preset starts by itself and sends **one informational desktop notification** ("Pomodoro started", naming the preset) — no chime, no popup. A manual *Disable for now* stays in force until the screen locks once; the next unlock re-arms auto-start. A screen lock **pauses a running Work Block** and resets the Desk Clock to sitting; unlocking resumes the Work Block from its exact frozen remaining time. A Break keeps its wall-clock deadline, so time away during a Break still counts as rest. If the lock-state source is unavailable, the switch is inert and the hint says so; manual timing works as before, except that a Work Block already paused by a lock stays frozen until the source returns (or you Disable and Enable again).
 - **Start Break Now** in the popup cuts a delayed work period short.
 - **Disable for now** (meeting mode) suspends the Pomodoro; the Desk Clock keeps running. Re-enabling starts a fresh Work Block of the Default Preset (★, chosen in the card).
-- **Persistence**: every state change snapshots `phase, deadline, preset, completedBlocks, cycleDay, cycleLength, pendingBreak, phaseStartedAt, largeBreak, paused, pausedRemainingMs, deskUserPaused, autoStartArmed` into the plasmoid config; on load the snapshot is restored and settled with one wall-clock tick — a deadline crossed while away transitions immediately, anchored at the original expiry instant. The Cycle count survives a restart for the same calendar day. A **Paused Work Block survives plasmashell restart, logout and reboot** with its frozen remaining time and resumes on the next unlock. The Desk Clock restarts as a fresh sitting period after a restart; only its meeting pause survives. The Presence window itself is never persisted (the first unlocked observation after a restart opens a fresh one).
+- **Work Minutes** (SPEC-007): a Work Minute is a minute of a Work Block that runs unpaused while the focused window is a *Work App* (the comma-separated **Work apps** list on the settings page; by default `code`, `konsole`, `firefox`, `zen`, `obsidian` and others). Breaks, the finished-break wait, Idle, Disabled and a locked screen never count. The popup shows **Worked today h:mm / 8:00**. The **Work target** is 8 hours per local day. Reaching it ends the day: the Work Block in which it is reached finishes, then the timer goes idle with a notification ("8 hours done — Pomodoro stopped."), and Auto-start stays quiet until 06:00 the next day. Today's total is written to a state file for the browser bridge (see **State file**).
+- **Persistence**: every state change snapshots `phase, deadline, preset, completedBlocks, cycleDay, cycleLength, pendingBreak, phaseStartedAt, largeBreak, paused, pausedRemainingMs, deskUserPaused, autoStartArmed, workDay, workedMs, workTargetReachedAt` into the plasmoid config; on load the snapshot is restored and settled with one wall-clock tick — a deadline crossed while away transitions immediately, anchored at the original expiry instant. The Cycle count survives a restart for the same calendar day. A **Paused Work Block survives plasmashell restart, logout and reboot** with its frozen remaining time and resumes on the next unlock. The Desk Clock restarts as a fresh sitting period after a restart; only its meeting pause survives. The Presence window itself is never persisted (the first unlocked observation after a restart opens a fresh one).
 
 ## Install
 
@@ -31,6 +32,14 @@ kpackagetool6 -t Plasma/Applet -i plasmoid
 ```
 
 (Home install, no root needed. Re-install cleanly with `kpackagetool6 -t Plasma/Applet -r org.kde.plasma.pomodoro` first if you have an older copy.)
+
+To let the browser extension read today's Work Minutes, register the browser bridge once:
+
+```sh
+./bridge/install.sh
+```
+
+The bridge lives in `bridge/` (`pomodoro_work_bridge.py`, `install.sh`, `test_bridge.py`). It reads the state file described under **State file** below and never writes to it.
 
 ## Add to a panel
 
@@ -49,10 +58,23 @@ kpackagetool6 -t Plasma/Applet -i plasmoid
 - **Cut a delay short**: popup → *Start break now*.
 - **Meeting**: popup → *Disable for now*; *Enable* starts a fresh block of the Default Preset. A Disable also suppresses Auto-start until the screen locks once; after the next unlock, a full Presence window starts the Default Preset again.
 - **Desk Clock meeting pause**: popup → *Pause desk clock*; *Resume desk clock* continues it from the time it had left.
-- **Auto-start**: settings page → *Auto-start* switch and 1–60 minute window (default on, 5 minutes). It starts the Default Preset only from Idle or Disabled, never during a Work Block, Break, or the finished-break wait, and never chimes. If screen-lock detection is unavailable the switch is disabled and the hint explains why.
+- **Auto-start**: settings page → *Auto-start* switch and 1–60 minute window (default on, 5 minutes). It starts the Default Preset only from Idle or Disabled, never during a Work Block, Break, or the finished-break wait, and never chimes. It starts only from 06:00 local time, with no evening end, and only until today's Work target is reached. If screen-lock detection is unavailable the switch is disabled and the hint explains why.
 - **Locking the screen**: a running Work Block freezes and the Desk Clock resets to sitting; unlock resumes the Work Block with its full remaining time. A Break is never paused — real rest time away counts. The panel keeps showing the frozen `mm:ss` while paused.
+- **Work apps**: settings page → *Work apps*, a comma-separated list of app ids (for example `konsole, zen`). Focused time in one of them during a Work Block counts; the hint under the field says so. Without focus detection the hint says no Work Minutes are counted.
 - **Presets & Desk Clock**: the preset row in the popup starts a block. The gear opens the settings page: the starred Default Preset picker, the three preset editors (Work, Break, Large), the Desk Clock switch with its sit and stand minutes (1–240), and Auto-start. A Large value of `0` means *the automatic rule*.
 - **Cycle**: counts Work Blocks per calendar day. The popup caption shows the block within the Cycle (for example "Block 2 of 4" or "Break after block 4 of 4"). Its length is config-file only (the `cycleLength` entry in the widget's config group, default 4); no UI edits it.
+
+## State file
+
+The widget writes `~/.local/state/pomodoro/work-today.json` (SPEC-007), replacing it atomically:
+
+```json
+{"dayKey":"2026-12-07","workedMinutes":312.5,"updatedAt":1765100000000}
+```
+
+- `dayKey` is the local date. A reader trusts `workedMinutes` only when `dayKey` is today's date; any other day reads as zero.
+- `workedMinutes` is today's Work Minutes to two decimals; `updatedAt` is the write time in epoch milliseconds.
+- The file is written at startup, every 30 seconds while Work Minutes accrue, on a day change, and when the Work target is reached. It may therefore trail the widget by up to 30 seconds.
 
 ## Architecture
 
@@ -64,10 +86,12 @@ kpackagetool6 -t Plasma/Applet -i plasmoid
 
 - The break overlay is a widget-owned Wayland layer-shell surface (`org.kde.layershell`, `LayerOverlay`) per `docs/adr/0002`. Its visibility is derived from the state: break or wait content, or a due Desk Clock prompt, shows it. (The originally planned KWin-script overlay from `docs/adr/0001` was probed and found unable to return button intents on stock KWin 6.7.5 — see ADR-0002 for the evidence and the amendment.)
 - Media pause uses plasma-workspace's own `org.kde.plasma.private.mpris` QML module (`Mpris2Model` → `Pause()`); the chime uses QtMultimedia (`MediaPlayer`) with the bundled `contents/sounds/pomodoro-chime.ogg` arpeggio. Both are loaded via loaders and degrade to a logged no-op if the module is unavailable.
+- Work Minutes read the focused window's app id from `org.kde.taskmanager` (`TasksModel`, its active task and the `AppId` role, falling back to `AppName`) through `ActiveAppMonitor.qml`. The state file is written by `WorkStateWriter.qml` through `org.kde.plasma.plasma5support`'s executable data engine (`mkdir`, `printf`, then `mv`). Both sit behind loaders and degrade to no Work Minutes and no file, respectively.
 - Presence uses `org.kde.plasma.workspace.dbus` (`SignalWatcher` + `SessionBus.asyncCall`) to observe `org.freedesktop.ScreenSaver.GetActive`/`ActiveChanged`, with a one-second poll as the safety net; if the screen saver service is absent it falls back to logind's `LockedHint` over `SystemBus` (`org.freedesktop.login1`), polled once per second. The auto-start notification is `Notifier.qml` calling `org.freedesktop.Notifications.Notify`. Both sit behind loaders and degrade to logged no-ops.
 
 ## Limitations
 
+- **Work Minutes need focus data**: they count only when the task manager reports a focused window whose app id is in the Work apps list. Where it does not (or the module is missing), no Work Minutes count, and the settings page says so.
 - **Single display**: the overlay covers the screen the compositor hands it (`ScreenFromCompositor`); no multi-monitor spreading.
 - **Layer-shell attachment from the plasmashell process** is the one integration point that cannot be fully verified from a sandboxed development environment. The overlay logs whether the layer surface attached (`layerSurfaceDefined`); if attachment ever fails in practice, the window still shows but as a plain top-level window, which true-fullscreen applications may cover — that degraded mode is a known, documented fallback (ADR-0002), never a silent one.
 - **Enforcement is compositor-grade, not kiosk-grade**: a determined user can still kill the plasmoid from a TTY. That is out of scope.
