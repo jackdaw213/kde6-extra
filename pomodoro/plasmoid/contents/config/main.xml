@@ -51,7 +51,7 @@
          during a Work Block counts as Work Minutes. An id matches exactly or by its
          last dotted part (org.kde.konsole matches konsole). -->
     <entry name="workApps" type="String">
-      <default>code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice</default>
+      <default>code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice, vscode, libreoffice-writer, libreoffice-calc, libreoffice-impress, libreoffice-draw, libreoffice-math, libreoffice-base, libreoffice-startcenter</default>
     </entry>
 
     <!-- Machine state snapshot (phase, deadline, preset, completedBlocks, cycleLength,

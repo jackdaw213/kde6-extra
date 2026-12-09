@@ -29,7 +29,7 @@ var WORKING_HOURS_START_MIN = 6 * 60;  // 360 — 06:00 local, inclusive
 // Work Minutes per local day; the phase running when it is reached is the day's last.
 var WORK_TARGET_MS = 8 * 60 * MIN;
 var WORK_ACCRUE_MAX_STEP_MS = 120000; // one accrual step credits at most 2 min
-var DEFAULT_WORK_APPS = "code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice";
+var DEFAULT_WORK_APPS = "code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice, vscode, libreoffice-writer, libreoffice-calc, libreoffice-impress, libreoffice-draw, libreoffice-math, libreoffice-base, libreoffice-startcenter";
 
 // Work-block presets (SPEC-006): exactly three slots, all editable, no add or
 // delete. These are the seeds: a garbage stored entry is replaced by the seed at

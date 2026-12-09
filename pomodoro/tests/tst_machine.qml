@@ -1696,11 +1696,13 @@ TestCase {
         compare(Machine.parseWorkApps("  , ,").length, 0);
     }
 
-    function test_work_defaultWorkApps_isTheFifteenSeeds() {
+    function test_work_defaultWorkApps_isTheTwentyThreeSeeds() {
         var list = Machine.parseWorkApps(Machine.DEFAULT_WORK_APPS);
-        compare(list.length, 15);
+        compare(list.length, 23);
         compare(list[0], "code");
         compare(list[14], "libreoffice");
+        compare(list[15], "vscode");
+        compare(list[22], "libreoffice-startcenter");
         verify(list.indexOf("zen") >= 0 && list.indexOf("firefox") >= 0);
     }
 
@@ -1710,6 +1712,9 @@ TestCase {
         verify(Machine.isWorkApp("org.kde.konsole", list), "the last dotted part");
         verify(Machine.isWorkApp("app.zen_browser.zen", list), "zen matches its last part");
         verify(Machine.isWorkApp("org.kde.konsole.desktop", list), ".desktop is stripped first");
+        verify(Machine.isWorkApp("com.microsoft.VSCode", list), "VS Code matches by vscode");
+        verify(Machine.isWorkApp("libreoffice-writer", list), "LibreOffice Writer");
+        verify(Machine.isWorkApp("libreoffice-calc", list), "LibreOffice Calc");
         verify(Machine.isWorkApp("Firefox", list), "case-insensitive");
         verify(Machine.isWorkApp("org.mozilla.firefox", list));
         verify(!Machine.isWorkApp("konsole-helper", list), "no prefix match");
