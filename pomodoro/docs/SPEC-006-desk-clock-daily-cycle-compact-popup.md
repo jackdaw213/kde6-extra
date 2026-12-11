@@ -2,6 +2,7 @@
 
 Status: ready-for-agent
 Supersedes: the Desk Reminder parts of SPEC-002, the six-slot preset model of SPEC-002, and the "one constant card frame" rule of the popup rounds.
+Amended by: `docs/SPEC-008-day-starts-0600.md`. The Cycle's day is the Work Day (it starts at 06:00 local time), not the calendar date: `cycleDay` holds the Work Day key and the Cycle count restarts at 06:00.
 
 ## Operator requests (verbatim intent)
 

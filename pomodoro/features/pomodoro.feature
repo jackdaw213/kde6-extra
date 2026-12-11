@@ -53,9 +53,9 @@ Feature: Pomodoro panel widget
     And its length is the preset's explicit large-break value if set
     And otherwise derived: break ≤6 min gives 20, 7–12 gives 30, ≥13 gives 40
 
-  Scenario: The Cycle restarts each calendar day
-    Given the Cycle counted three Breaks yesterday
-    When a Work Block's Break starts today
+  Scenario: The Cycle restarts each Work Day (SPEC-008: at 06:00)
+    Given the Cycle counted three Breaks in yesterday's Work Day
+    When a Work Block's Break starts after 06:00 today
     Then it is the first Break of a fresh Cycle
     And it is never a Large Break
 
@@ -319,7 +319,7 @@ Feature: Pomodoro panel widget
     Then a fresh Presence window opens
     And after the window Auto-start can fire again
 
-  Feature extension: Working-hours gate for Auto-start (SPEC-004, amended by SPEC-007)
+  Feature extension: Working-hours gate for Auto-start (SPEC-004, amended by SPEC-007 and SPEC-008)
 
   Scenario: Auto-start fires inside Working hours
     Given the widget is idle and auto-start is on with a 5 minute window
@@ -436,7 +436,7 @@ Feature: Pomodoro panel widget
 
   Scenario: The next day's first block is not the day's last
     Given the timer stopped for the day after the target was reached
-    When the next local day begins and I start a Work Block at 09:00
+    When the next Work Day begins at 06:00 and I start a Work Block at 09:00
     Then the day's Work Minutes start from zero and a Break starts when the block expires
 
   Scenario: Ending the day restarts the Cycle
@@ -477,10 +477,10 @@ Feature: Pomodoro panel widget
     When it wakes
     Then the day's Work Minutes grow by at most two minutes
 
-  Scenario: The Work Minutes start from zero each local day
+  Scenario: The Work Minutes start from zero each Work Day, at 06:00
     Given yesterday's Work Minutes reached 8 hours
-    When the first minute of the new day passes
-    Then today's Work Minutes are counted from that minute only
+    When the first minute after 06:00 local time passes
+    Then the Work Day's Work Minutes are counted from that minute only
     And the Work target is no longer reached
 
   Scenario: A restart never back-fills the downtime
@@ -509,13 +509,82 @@ Feature: Pomodoro panel widget
     Then "~/.local/state/pomodoro/work-today.json" holds {"dayKey":"2026-12-07","workedMinutes":312.5,"updatedAt":...}
     And the file is replaced atomically
 
-  Scenario: The state file is written at startup, every 30 seconds while accruing, on a day change, and on reaching the target
+  Scenario: The state file is written at startup, every 30 seconds while accruing, on a Work Day change, and on reaching the target
     Given the widget is running
     Then the file is written after startup
     And it is written at most every 30 seconds while Work Minutes accrue
-    And it is written again on a day change and when the Work target is reached
+    And it is written again on a Work Day change at 06:00, even when nothing accrues, and when the Work target is reached
 
-  Scenario: A total from another day reads as zero
-    Given the state file's dayKey is not today
+  Scenario: A total from another Work Day reads as zero
+    Given the state file's dayKey is not the current Work Day's key
     When a reader takes today's total from it
     Then the total is zero
+
+# --- Work Day starts at 06:00 (SPEC-008) ---
+
+  Feature extension: Work Day starts at 06:00 and Auto-start starts the Desk Clock (SPEC-008)
+
+  Scenario: The Work Day runs from 06:00 to 06:00
+    Given it is 05:59 local time on 12 December
+    Then the Work Day is the Work Day of 11 December
+    When it becomes 06:00 local time on 12 December
+    Then the Work Day is the Work Day of 12 December
+
+  Scenario: Work at 01:00 counts for the previous Work Day
+    Given a Work Block runs in a Work App at 01:00 local time on 12 December
+    When a minute passes
+    Then the minute counts toward the Work Day of 11 December
+    And the popup shows that total until 06:00
+
+  Scenario: A Work Block across 06:00 splits its minutes at 06:00
+    Given a Work Block in a Work App runs from 05:50 to 06:20 local time
+    Then only the minutes from 06:00 count toward the new Work Day
+    And the minutes before 06:00 belong to the previous Work Day
+
+  Scenario: A late wake-up after 06:00 shows zero at once
+    Given the snapshot was saved at 22:00 with the Work target reached that Work Day
+    When the widget starts again at 09:30 the next morning
+    Then the popup reads "Worked today 0:00 / 8:00" before any Work Minute accrues
+    And the Work target is not reached
+
+  Scenario: The first tick after 06:00 rewrites the state file even when nothing accrues
+    Given the widget is idle, locked, or disabled at 05:59 with yesterday's total in the state file
+    When the first tick after 06:00 local time comes
+    Then the state file holds the new dayKey and "workedMinutes":0
+    And the snapshot is rewritten with the new Work Day
+
+  Scenario: A Work target reached yesterday does not block Auto-start at 06:05
+    Given the Work target was reached in yesterday's Work Day
+    And the widget is idle and auto-start is on with a 5 minute window
+    When the Presence window elapses at 06:05 local time
+    Then a Work Block of the Default Preset starts
+
+  Scenario: The Cycle restarts at 06:00, not at midnight
+    Given the Cycle counted three Breaks in the Work Day of 11 December
+    When a Break starts at 05:30 on 12 December
+    Then it is the fourth Break of the Cycle and it is a Large Break
+    When a Break starts at 06:10 on 12 December
+    Then it is the first Break of a fresh Cycle
+
+  Scenario: Auto-start after a meeting pause starts the Desk Clock
+    Given I paused the Desk Clock for a meeting
+    When Auto-start starts a Work Block
+    Then the meeting pause ends
+    And the Desk Clock runs from its frozen remainder
+    And the popup no longer shows "Desk clock paused"
+
+  Scenario: Auto-start keeps a Desk Clock that is switched off off
+    Given the Desk Clock is switched off in the card
+    When Auto-start starts a Work Block
+    Then the Desk Clock stays off
+    And no Desk Clock prompt ever appears
+
+  Scenario: Auto-start keeps a due switch prompt
+    Given a "Time to stand up" prompt is due
+    When Auto-start starts a Work Block
+    Then the prompt stays due until I acknowledge it
+
+  Scenario: A manual start keeps the meeting pause
+    Given I paused the Desk Clock for a meeting
+    When I start a preset by hand
+    Then the Desk Clock stays paused

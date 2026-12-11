@@ -120,7 +120,7 @@ PlasmoidItem {
                 return "";
             var c = Machine.cycleInfo(controller.state, controller.now);
             var n = c.cycleLength;
-            // A Break with no counted block today (blockNo 0) falls back to block 1.
+            // A Break with no counted block in this Work Day (blockNo 0) falls back to block 1.
             var pos = c.blockNo > 0 ? ((c.blockNo - 1) % n) + 1 : 1;
             if (controller.phase === "break") {
                 return c.blockNo > 0
@@ -155,12 +155,14 @@ PlasmoidItem {
             if (next === before)
                 return;
             var accruedNow = next.workedMs !== before.workedMs;
-            var dayChanged = next.workDay !== before.workDay;
+            // A Work Day change (06:00 local, SPEC-008) fires whether or not anything accrued,
+            // so the first tick after 06:00 rewrites the snapshot and the file.
+            var dayChanged = Machine.workDayChanged(before.workDay, now);
             var reachedNow = !(before.workTargetReachedAt > 0) && next.workTargetReachedAt > 0;
             controller.state = next;
             if (accruedNow)
                 controller.workDirty = true;
-            // The snapshot and the state file are written at startup, on a day change, on
+            // The snapshot and the state file are written at startup, on a Work Day change, on
             // reaching the target, at most every 30 s while accruing, and once more when
             // accrual stops, so the file never trails the last Work Minute by more than that.
             if (controller.workWritePending || dayChanged || reachedNow
@@ -174,7 +176,7 @@ PlasmoidItem {
             controller.workWritePending = false;
             controller.persist();
             var w = Machine.workInfo(controller.state, now);
-            root.workStateWriter.writeJson(Machine.workStateJson(Machine.dayKey(now), w.workedMs, now));
+            root.workStateWriter.writeJson(Machine.workStateJson(Machine.workDayKey(now), w.workedMs, now));
         }
 
         function formatMs(ms) {
@@ -285,7 +287,7 @@ PlasmoidItem {
                 deadline: controller.state.deadline,
                 preset: controller.state.preset,
                 completedBlocks: controller.state.completedBlocks,
-                // Local day of the last counted Break: the Cycle restarts each day (SPEC-006).
+                // Work Day key of the last counted Break: the Cycle restarts at 06:00 (SPEC-006, SPEC-008).
                 cycleDay: controller.state.cycleDay || "",
                 cycleLength: controller.state.cycleLength,
                 pendingBreak: controller.state.pendingBreak,
@@ -300,7 +302,7 @@ PlasmoidItem {
                 paused: controller.state.paused === true,
                 pausedRemainingMs: controller.state.pausedRemainingMs || 0,
                 autoStartArmed: controller.state.autoStartArmed === true,
-                // Work Minutes (SPEC-007): today's total and when the Work target was reached.
+                // Work Minutes (SPEC-007): the Work Day's total and when the Work target was reached.
                 workDay: controller.state.workDay || "",
                 workedMs: controller.state.workedMs || 0,
                 workTargetReachedAt: controller.state.workTargetReachedAt || 0
@@ -378,7 +380,7 @@ PlasmoidItem {
                 && isFinite(snap.phaseStartedAt) && snap.phaseStartedAt > 0;
             var validPausedRem = snap && typeof snap.pausedRemainingMs === "number"
                 && isFinite(snap.pausedRemainingMs) && snap.pausedRemainingMs >= 0;
-            // Work Minutes (SPEC-007): the day's total is trusted only with a valid day.
+            // Work Minutes (SPEC-007): the Work Day's total is trusted only with a valid day.
             var validWorkDay = !!snap && typeof snap.workDay === "string"
                 && /^\d{4}-\d{2}-\d{2}$/.test(snap.workDay);
             var validWorkedMs = !!snap && typeof snap.workedMs === "number"

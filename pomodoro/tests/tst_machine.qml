@@ -27,6 +27,17 @@ TestCase {
         return d.getTime();
     }
 
+    // Epoch ms of a local wall-clock instant on an explicit calendar date. Unlike
+    // atLocal with +24 h arithmetic, it cannot land on the wrong date across a DST change.
+    function localOn(year, month, day, hour, minute, sec) {
+        return new Date(year, month, day, hour, minute, sec || 0, 0).getTime();
+    }
+
+    // The Work Day key of a calendar date: its noon falls inside that Work Day (SPEC-008).
+    function workDayOn(year, month, day) {
+        return Machine.workDayKey(localOn(year, month, day, 12, 0));
+    }
+
     // The presence tests' unlock instant: 10:00 local on the t0 day — inside
     // Working hours (SPEC-004), so their presenceTicks exercise the Presence
     // window, not the hours gate. (They previously unlocked at the raw UTC t0,
@@ -681,7 +692,7 @@ TestCase {
         var raw = Machine.decorate({
             phase: "work", deadline: t0 + 50 * min,
             preset: { label: "g", workMin: NaN, breakMin: -5, largeBreakMin: 0 },
-            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.dayKey(t0),
+            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.workDayKey(t0),
             pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
         });
         var st = Machine.tick(raw, t0 + 50 * min);
@@ -694,7 +705,7 @@ TestCase {
             return Machine.decorate({
                 phase: "work", deadline: t0 + 50 * min,
                 preset: { label: "g", workMin: 50, breakMin: 10 },
-                completedBlocks: 3, cycleLength: cycleLength, cycleDay: Machine.dayKey(t0),
+                completedBlocks: 3, cycleLength: cycleLength, cycleDay: Machine.workDayKey(t0),
                 pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
             });
         };
@@ -1427,7 +1438,7 @@ TestCase {
     }
 
     function test_auto_targetOfAnotherDay_doesNotBlockToday() {
-        var yesterday = Machine.dayKey(dayAnchor.getTime() - 24 * 3600 * 1000);
+        var yesterday = workDayOn(2025, 11, 31);
         var st = Machine.decorate(Object.assign({}, presenceOpened(true, 5), {
             workDay: yesterday, workedMs: Machine.WORK_TARGET_MS, workTargetReachedAt: t0
         }));
@@ -1436,7 +1447,7 @@ TestCase {
     }
 
     function test_auto_afterATargetDay_firesFromSixTheNextMorning() {
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        var nextDay = localOn(2026, 0, 2, 0, 0);
         var st = dayWork(presenceOpened(true, 5), Machine.WORK_TARGET_MS, tUnlock + min, 0);
         st = Machine.handle(st, { type: "presenceTick" }, atLocal(nextDay, 5, 59));
         compare(st.phase, "idle", "still before 06:00");
@@ -1472,7 +1483,7 @@ TestCase {
     // Work target instant (0 = not reached) and the last accrual instant (0 = none).
     function dayWork(st, workedMs, reachedAt, lastAt) {
         return Machine.decorate(Object.assign({}, st, {
-            workDay: Machine.dayKey(dayAnchor.getTime()),
+            workDay: workDayOn(2026, 0, 1),
             workedMs: workedMs,
             workTargetReachedAt: reachedAt || 0,
             lastAccrueAt: lastAt || 0
@@ -1490,7 +1501,7 @@ TestCase {
             phase: "break", deadline: deadline,
             preset: { label: "50/5", workMin: 50, breakMin: 5 },
             completedBlocks: 1, cycleLength: 4,
-            cycleDay: Machine.dayKey(dayAnchor.getTime()),
+            cycleDay: workDayOn(2026, 0, 1),
             pendingBreak: false, continueEnabled: false, largeBreak: false,
             phaseStartedAt: phaseStart, deskEnabled: false, effects: []
         }, extra || {}));
@@ -1545,7 +1556,7 @@ TestCase {
     function test_target_reachedMidBreak_breakFinishesThenIdle_noWait() {
         // The target instant equals the Break's start: it lies inside the Break.
         var brk = rawBreak(localAt(9, 50), localAt(9, 55), {
-            workDay: Machine.dayKey(dayAnchor.getTime()),
+            workDay: workDayOn(2026, 0, 1),
             workedMs: Machine.WORK_TARGET_MS,
             workTargetReachedAt: localAt(9, 50)
         });
@@ -1556,7 +1567,7 @@ TestCase {
 
     function test_target_reachedMidBreak_delayKeepsTheDayLast() {
         var brk = rawBreak(localAt(9, 50), localAt(9, 55), {
-            workDay: Machine.dayKey(dayAnchor.getTime()),
+            workDay: workDayOn(2026, 0, 1),
             workedMs: Machine.WORK_TARGET_MS,
             workTargetReachedAt: localAt(9, 52)
         });
@@ -1605,9 +1616,9 @@ TestCase {
 
     function test_target_nextDay_clearsTheTargetAndTheFirstBlockBreaks() {
         var ended = Machine.tick(reachedBlock(), localAt(9, 50));
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
+        var nextDay = localOn(2026, 0, 2, 0, 0);
         var morning = accrueStep(ended, atLocal(nextDay, 8, 59), atLocal(nextDay, 9, 0), false);
-        compare(morning.workDay, Machine.dayKey(nextDay));
+        compare(morning.workDay, workDayOn(2026, 0, 2));
         compare(morning.workedMs, 0);
         compare(morning.workTargetReachedAt, 0, "a new day clears the target");
         var st = Machine.handle(morning, { type: "startPreset", preset: defaultPreset() }, atLocal(nextDay, 9, 0));
@@ -1644,7 +1655,7 @@ TestCase {
             preset: { label: "50/5", workMin: 50, breakMin: 5 },
             completedBlocks: 0, cycleLength: 4, cycleDay: "", pendingBreak: false,
             continueEnabled: false, largeBreak: false, deskEnabled: false,
-            phaseStartedAt: localAt(9, 0), workDay: Machine.dayKey(dayAnchor.getTime()),
+            phaseStartedAt: localAt(9, 0), workDay: workDayOn(2026, 0, 1),
             workedMs: Machine.WORK_TARGET_MS, workTargetReachedAt: localAt(9, 11),
             lastAccrueAt: 0, effects: []
         });
@@ -1779,23 +1790,24 @@ TestCase {
     }
 
     function test_work_newDayResetsTheTotalAndTheTarget() {
-        var yesterday = Machine.dayKey(dayAnchor.getTime() - 24 * 3600 * 1000);
+        var yesterday = workDayOn(2025, 11, 31);
         var old = Machine.decorate(Object.assign({}, quietBlock(9, 0), {
             workDay: yesterday, workedMs: Machine.WORK_TARGET_MS,
             workTargetReachedAt: localAt(8, 0), lastAccrueAt: localAt(9, 10)
         }));
         var st = Machine.accrueWork(old, localAt(9, 11), true);
-        compare(st.workDay, Machine.dayKey(dayAnchor.getTime()));
+        compare(st.workDay, workDayOn(2026, 0, 1));
         compare(st.workedMs, min, "the new day starts from zero");
         compare(st.workTargetReachedAt, 0);
     }
 
-    function test_work_countsOnlySinceLocalMidnight() {
-        var nextMidnight = dayAnchor.getTime() + 24 * 3600 * 1000;
+    function test_work_countsOnlySince0600_notSinceMidnight() {
+        // A block that runs through the night: 05:59:30 is still the previous Work Day,
+        // so the new Work Day credits only the 30 s from its 06:00 start.
         var block = quietBlock(23, 0, { label: "long", workMin: 1400, breakMin: 5 });
-        var st = accrueStep(block, localAt(23, 59, 30), nextMidnight + 30000, true);
-        compare(st.workDay, Machine.dayKey(nextMidnight));
-        compare(st.workedMs, 30000, "only the minutes since local midnight count");
+        var st = accrueStep(block, localOn(2026, 0, 2, 5, 59, 30), localOn(2026, 0, 2, 6, 0, 30), true);
+        compare(st.workDay, workDayOn(2026, 0, 2));
+        compare(st.workedMs, 30000, "only the minutes since 06:00 count");
     }
 
     function test_work_targetDeadlineClamp_recordsNoLaterThanTheBlockEnd() {
@@ -1832,14 +1844,16 @@ TestCase {
 
     function test_work_workInfo_isTodaysTotalOnly() {
         var st = dayWork(freshState(), 312.5 * min, 0, 0);
-        var today = Machine.workInfo(st, dayAnchor.getTime());
+        var today = Machine.workInfo(st, localAt(9, 0));
         compare(today.workedMs, 312.5 * min);
         compare(today.targetMs, Machine.WORK_TARGET_MS);
         compare(today.reached, false);
-        var nextDay = dayAnchor.getTime() + 24 * 3600 * 1000;
-        compare(Machine.workInfo(st, nextDay).workedMs, 0, "another day reads as zero");
+        compare(Machine.workInfo(st, localOn(2026, 0, 2, 0, 30)).workedMs, 312.5 * min,
+                "00:30 is still the Work Day of 1 Jan");
+        compare(Machine.workInfo(st, localOn(2026, 0, 2, 9, 0)).workedMs, 0,
+                "a new Work Day from 06:00 reads as zero");
         compare(Machine.workInfo(dayWork(freshState(), Machine.WORK_TARGET_MS, localAt(9, 11), 0),
-                                 dayAnchor.getTime()).reached, true);
+                                 localAt(9, 0)).reached, true);
     }
 
     function test_work_formatHm_isHoursAndWholeMinutes() {
@@ -1893,7 +1907,7 @@ TestCase {
     // --- SPEC-006 Part A: the Cycle resets every calendar day ---
 
     function yesterdayKey() {
-        return Machine.dayKey(t0 - 24 * 60 * min);
+        return Machine.workDayKey(t0 - 24 * 60 * min);
     }
 
     function test_cycle_initialStateHasUnknownDay() {
@@ -1913,14 +1927,14 @@ TestCase {
         compare(st.completedBlocks, 1);
         compare(st.largeBreak, false);
         compare(st.deadline, t0 + 60 * min);       // the normal 10-min break
-        compare(st.cycleDay, Machine.dayKey(t0));
+        compare(st.cycleDay, Machine.workDayKey(t0));
     }
 
     function test_cycle_sameDay_keepsCountingToLarge() {
         var raw = Machine.decorate({
             phase: "work", deadline: t0 + 50 * min,
             preset: { label: "50/10", workMin: 50, breakMin: 10 },
-            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.dayKey(t0),
+            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.workDayKey(t0),
             pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
         });
         var st = Machine.tick(raw, t0 + 50 * min);
@@ -1938,19 +1952,19 @@ TestCase {
         var st = Machine.tick(raw, t0 + 50 * min);
         compare(st.completedBlocks, 1);
         compare(st.largeBreak, false);
-        compare(st.cycleDay, Machine.dayKey(t0));
+        compare(st.cycleDay, Machine.workDayKey(t0));
     }
 
     function test_cycle_firstBreakOfTheDay_recordsTheDay() {
         var st = Machine.handle(start50x10(), { type: "tick" }, t0 + 50 * min + 1);
         compare(st.completedBlocks, 1);
-        compare(st.cycleDay, Machine.dayKey(t0));
+        compare(st.cycleDay, Machine.workDayKey(t0));
     }
 
     function test_cycle_delayFromBreak_unCountsButKeepsTheDay() {
         var delayed = Machine.handle(startBreak(), { type: "delayBreak" }, t0 + 52 * min);
         compare(delayed.completedBlocks, 0);
-        compare(delayed.cycleDay, Machine.dayKey(t0));
+        compare(delayed.cycleDay, Machine.workDayKey(t0));
     }
 
     function test_cycleInfo_freshDay_blockOneWithLargeFarAway() {
@@ -1964,7 +1978,7 @@ TestCase {
         var raw = Machine.decorate({
             phase: "work", deadline: t0 + 50 * min,
             preset: { label: "50/10", workMin: 50, breakMin: 10 },
-            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.dayKey(t0),
+            completedBlocks: 3, cycleLength: 4, cycleDay: Machine.workDayKey(t0),
             pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
         });
         var info = Machine.cycleInfo(raw, t0 + min);
@@ -2049,5 +2063,222 @@ TestCase {
         compare(st.deskDeadline, 0);
         compare(st.deskRemainingMs, 0);            // paused: a full period waits, nothing counts
         compare(Machine.deskInfo(st, t0 + 10 * min).running, false);
+    }
+
+    // --- SPEC-008: the Work Day starts at 06:00 local time (not at midnight) ---
+    // Every instant below is built with localOn (explicit date, local constructor),
+    // so each test pins local wall-clock time and holds in any host timezone.
+
+    function test_workDay_keyIsTheDateFrom0600_andThePreviousDayBefore() {
+        compare(Machine.workDayKey(localOn(2026, 0, 1, 5, 59)), "2025-12-31",
+                "05:59 belongs to the previous Work Day");
+        compare(Machine.workDayKey(localOn(2026, 0, 1, 6, 0)), "2026-01-01",
+                "06:00 starts the new Work Day");
+        compare(Machine.workDayKey(localOn(2026, 0, 1, 23, 59)), "2026-01-01");
+        compare(Machine.dayKey(localOn(2026, 0, 1, 5, 59)), "2026-01-01",
+                "dayKey stays the calendar date");
+    }
+
+    function test_workDay_monthAndYearEdges() {
+        compare(Machine.workDayKey(localOn(2026, 0, 1, 5, 0)), "2025-12-31",
+                "1 Jan 05:00 is the previous year's 31 Dec");
+        compare(Machine.workDayKey(localOn(2027, 0, 1, 5, 59)), "2026-12-31");
+        compare(Machine.workDayKey(localOn(2026, 2, 1, 5, 0)), "2026-02-28",
+                "1 Mar 05:00 in a common year is 28 Feb");
+        compare(Machine.workDayKey(localOn(2028, 2, 1, 5, 0)), "2028-02-29",
+                "1 Mar 05:00 in a leap year is 29 Feb");
+        compare(Machine.workDayKey(localOn(2026, 11, 1, 5, 30)), "2026-11-30");
+        compare(Machine.workDayKey(localOn(2026, 2, 1, 6, 0)), "2026-03-01");
+    }
+
+    function test_workDay_startIsTheLatestSixAmAtOrBefore() {
+        var dec31Six = localOn(2025, 11, 31, 6, 0);
+        var jan1Six = localOn(2026, 0, 1, 6, 0);
+        compare(Machine.workDayStart(localOn(2026, 0, 1, 5, 59, 59)), dec31Six,
+                "before 06:00: the previous 06:00");
+        compare(Machine.workDayStart(localOn(2026, 0, 1, 5, 0)), dec31Six);
+        compare(Machine.workDayStart(localOn(2026, 0, 1, 6, 0)), jan1Six, "at 06:00: this one");
+        compare(Machine.workDayStart(localOn(2026, 0, 1, 9, 30)), jan1Six, "after 06:00: this one");
+        compare(Machine.workDayStart(localOn(2026, 0, 1, 23, 59)), jan1Six);
+    }
+
+    function test_workDay_dstDays_keepTheLocalSixAmBoundary() {
+        // US DST began 8 Mar 2026; Australian DST ended 5 Apr 2026. The boundary is
+        // local 06:00 on those days too (expectations use the same local constructor).
+        compare(Machine.workDayKey(localOn(2026, 2, 8, 5, 59)), "2026-03-07");
+        compare(Machine.workDayKey(localOn(2026, 2, 8, 6, 0)), "2026-03-08");
+        compare(Machine.workDayStart(localOn(2026, 2, 8, 6, 30)), localOn(2026, 2, 8, 6, 0));
+        compare(Machine.workDayKey(localOn(2026, 3, 5, 5, 59)), "2026-04-04");
+        compare(Machine.workDayKey(localOn(2026, 3, 5, 6, 0)), "2026-04-05");
+        compare(Machine.workDayStart(localOn(2026, 3, 5, 6, 30)), localOn(2026, 3, 5, 6, 0));
+    }
+
+    function test_workDay_accrualAcross0600_splitsAtSix() {
+        // The Work Day turns over at 06:00: the 05:59:30 to 06:00 part belongs to the
+        // previous Work Day and is not credited to the new one.
+        var block = quietBlock(5, 50);   // a 50-min block from 05:50, Desk Clock off
+        var st = Machine.decorate(Object.assign({}, block, {
+            workDay: workDayOn(2025, 11, 31), workedMs: 9 * min, workTargetReachedAt: 0,
+            lastAccrueAt: localOn(2026, 0, 1, 5, 59, 30)
+        }));
+        var after = Machine.accrueWork(st, localOn(2026, 0, 1, 6, 0, 30), true);
+        compare(after.workDay, workDayOn(2026, 0, 1));
+        compare(after.workedMs, 30000, "only the 30 s after 06:00 count for the new Work Day");
+        var later = Machine.accrueWork(after, localOn(2026, 0, 1, 6, 1, 30), true);
+        compare(later.workedMs, 90000, "a block that runs on past 06:00 keeps counting");
+    }
+
+    function test_workDay_workAt0100_countsForThePreviousWorkDay() {
+        // 01:00 on 2 Jan is still the Work Day of 1 Jan, so its minute counts there.
+        var st = Machine.handle(Machine.decorate(Object.assign({}, freshState(), { deskEnabled: false })),
+                                { type: "startPreset", preset: defaultPreset() }, localOn(2026, 0, 2, 1, 0));
+        st = Machine.decorate(Object.assign({}, st, {
+            workDay: workDayOn(2026, 0, 1), workedMs: 7 * 60 * min, lastAccrueAt: localOn(2026, 0, 2, 1, 0)
+        }));
+        var after = Machine.accrueWork(st, localOn(2026, 0, 2, 1, 1), true);
+        compare(after.workDay, workDayOn(2026, 0, 1), "01:01 keeps the Work Day of 1 Jan");
+        compare(after.workedMs, 7 * 60 * min + min, "the minute counts toward that Work Day");
+        compare(Machine.workInfo(after, localOn(2026, 0, 2, 1, 30)).workedMs, 7 * 60 * min + min);
+        compare(Machine.workInfo(after, localOn(2026, 0, 2, 6, 0)).workedMs, 0,
+                "06:00 starts a fresh Work Day");
+    }
+
+    function test_workDay_targetOfYesterday_doesNotBlockAutoStartAt0605() {
+        var yesterday = Machine.decorate(Object.assign({}, autoState(true, 5), {
+            workDay: workDayOn(2026, 0, 1), workedMs: Machine.WORK_TARGET_MS,
+            workTargetReachedAt: localOn(2026, 0, 1, 17, 0)
+        }));
+        var open = Machine.handle(yesterday, { type: "screenUnlocked" }, localOn(2026, 0, 2, 6, 0));
+        var now = localOn(2026, 0, 2, 6, 5);
+        verify(Machine.inWorkingHours(open, now), "06:05 is inside Working hours");
+        verify(!Machine.workTargetReached(open, now), "yesterday's target is not today's");
+        var st = Machine.handle(open, { type: "presenceTick" }, now);
+        compare(st.phase, "work", "Auto-start fires on the new Work Day");
+        compare(st.deadline, now + 55 * min);
+    }
+
+    function test_workDay_lateWakeUp_yesterdaysSnapshotReadsZeroBeforeAnyAccrual() {
+        // Saved at 22:00 with 8 h of the Work Day of 1 Jan; the widget wakes at 09:30 on 2 Jan.
+        var snap = Machine.decorate(Object.assign({}, freshState(), {
+            workDay: workDayOn(2026, 0, 1), workedMs: Machine.WORK_TARGET_MS,
+            workTargetReachedAt: localOn(2026, 0, 1, 17, 0), lastAccrueAt: 0
+        }));
+        var now = localOn(2026, 0, 2, 9, 30);
+        var info = Machine.workInfo(snap, now);
+        compare(info.workedMs, 0, "yesterday's total reads zero at once");
+        compare(info.reached, false);
+        compare(Machine.workTargetReached(snap, now), false, "the Work target is not reached today");
+        // The first tick's accrual moves the Work Day over and keeps the zero.
+        var ticked = Machine.accrueWork(snap, now, false);
+        compare(ticked.workDay, workDayOn(2026, 0, 2));
+        compare(ticked.workedMs, 0);
+        compare(ticked.workTargetReachedAt, 0);
+    }
+
+    function test_workDay_stateJson_usesTheWorkDayKey() {
+        var before = localOn(2026, 0, 2, 5, 59);
+        compare(Machine.workStateJson(Machine.workDayKey(before), 0, before),
+                '{"dayKey":"2026-01-01","workedMinutes":0,"updatedAt":' + before + '}');
+        var after = localOn(2026, 0, 2, 6, 0);
+        compare(Machine.workStateJson(Machine.workDayKey(after), 0, after),
+                '{"dayKey":"2026-01-02","workedMinutes":0,"updatedAt":' + after + '}');
+    }
+
+    function test_workDay_cycleRestartsAt0600_notAtMidnight() {
+        // A Break at 05:30 still belongs to the previous Work Day: the fourth is Large.
+        var fourth = Machine.decorate({
+            phase: "work", deadline: localOn(2026, 0, 2, 5, 30),
+            preset: { label: "50/10", workMin: 50, breakMin: 10 },
+            completedBlocks: 3, cycleLength: 4, cycleDay: workDayOn(2026, 0, 1),
+            pendingBreak: false, continueEnabled: false, largeBreak: false, effects: []
+        });
+        var early = Machine.tick(fourth, localOn(2026, 0, 2, 5, 30));
+        compare(early.completedBlocks, 4);
+        compare(early.largeBreak, true, "05:30 is still the previous Work Day's Cycle");
+        // A Break at 06:10 is the first of the new Work Day's Cycle.
+        var morningRaw = Machine.decorate(Object.assign({}, fourth, { deadline: localOn(2026, 0, 2, 6, 10) }));
+        var morning = Machine.tick(morningRaw, localOn(2026, 0, 2, 6, 10));
+        compare(morning.completedBlocks, 1);
+        compare(morning.largeBreak, false);
+        compare(morning.cycleDay, workDayOn(2026, 0, 2));
+        // The popup caption follows the same boundary.
+        var idle = Machine.decorate({ phase: "idle", deadline: 0, preset: null, completedBlocks: 3,
+                                      cycleLength: 4, cycleDay: workDayOn(2026, 0, 1), effects: [] });
+        compare(Machine.cycleInfo(idle, localOn(2026, 0, 2, 5, 59)).blockNo, 4);
+        compare(Machine.cycleInfo(idle, localOn(2026, 0, 2, 6, 0)).blockNo, 1);
+    }
+
+    function test_workDay_dayChanged_decidesTheWriteAtSix() {
+        compare(Machine.workDayChanged(workDayOn(2026, 0, 1), localOn(2026, 0, 2, 5, 59)), false,
+                "05:59 is still the same Work Day");
+        compare(Machine.workDayChanged(workDayOn(2026, 0, 1), localOn(2026, 0, 2, 6, 0)), true,
+                "06:00 changes the Work Day");
+        compare(Machine.workDayChanged(workDayOn(2026, 0, 1), localOn(2026, 0, 1, 23, 59)), false);
+        compare(Machine.workDayChanged("", localOn(2026, 0, 2, 9, 0)), true, "an unknown day always changes");
+    }
+
+    function test_workDay_firstTickAfter0600_rewritesWithNewKeyAndZero_evenWhenIdle() {
+        // Nothing accrues (Idle, locked or Disabled), yet the accrual moves the Work Day
+        // over, so the host writes the new key with zero minutes.
+        var now = localOn(2026, 0, 2, 6, 0, 1);
+        var yesterdayTotal = { workDay: workDayOn(2026, 0, 1), workedMs: 5 * min,
+                               lastAccrueAt: localOn(2026, 0, 2, 5, 59, 59) };
+        var states = [
+            Machine.decorate(Object.assign({}, freshState(), yesterdayTotal)),
+            Machine.decorate(Object.assign({}, freshState(), yesterdayTotal, { locked: true })),
+            Machine.decorate(Object.assign({}, freshState(), yesterdayTotal, { phase: "disabled" }))
+        ];
+        states.forEach(function (idle) {
+            verify(Machine.workDayChanged(idle.workDay, now), "the day change fires in " + idle.phase);
+            var next = Machine.accrueWork(idle, now, false);
+            compare(next.workDay, "2026-01-02");
+            compare(next.workedMs, 0);
+            compare(Machine.workStateJson(next.workDay, Machine.workInfo(next, now).workedMs, now),
+                    '{"dayKey":"2026-01-02","workedMinutes":0,"updatedAt":' + now + '}');
+        });
+    }
+
+    // --- SPEC-008 Part B: Auto-start starts the Desk Clock (ends the meeting pause) ---
+
+    function test_auto_clearsTheMeetingPause_andTheDeskClockRuns() {
+        // The Desk Clock paused at 1 min with 39 min left; Auto-start at 5 min resumes it.
+        var st = Machine.handle(presenceOpened(true, 5), { type: "deskPause" }, tUnlock + min);
+        compare(st.deskUserPaused, true);
+        st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
+        compare(st.phase, "work");
+        compare(st.deskUserPaused, false, "the automatic start ends the pause");
+        compare(st.deskDeadline, tUnlock + 5 * min + 39 * min, "the frozen 39 minutes run again");
+        compare(st.deskDue, false);
+        compare(st.deskEnabled, true, "the Desk Clock setting is untouched");
+        compare(Machine.deskInfo(st, tUnlock + 5 * min).running, true);
+    }
+
+    function test_auto_withDeskOff_leavesTheDeskClockOff() {
+        var st = withFields(presenceOpened(true, 5), { deskEnabled: false, deskUserPaused: true });
+        st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
+        compare(st.phase, "work");
+        compare(st.deskEnabled, false, "the setting is not changed");
+        compare(st.deskUserPaused, false);
+        compare(st.deskDeadline, 0);
+        compare(st.deskRemainingMs, 0);
+        compare(Machine.deskInfo(st, tUnlock + 5 * min).running, false, "switched off: not running");
+    }
+
+    function test_auto_keepsADuePrompt_whileClearingThePause() {
+        var st = withFields(presenceOpened(true, 5), { deskDue: true, deskUserPaused: true, deskDeadline: 0 });
+        st = Machine.handle(st, { type: "presenceTick" }, tUnlock + 5 * min);
+        compare(st.phase, "work");
+        compare(st.deskUserPaused, false);
+        compare(st.deskDue, true, "Auto-start does not clear the switch prompt");
+        compare(st.deskDeadline, 0, "a due prompt holds the countdown");
+    }
+
+    function test_manualStart_keepsTheMeetingPause() {
+        var paused = Machine.handle(freshState(), { type: "deskPause" }, t0 + 10 * min);
+        var st = Machine.handle(paused, { type: "startPreset", preset: defaultPreset() }, t0 + 12 * min);
+        compare(st.phase, "work");
+        compare(st.deskUserPaused, true, "a manual start keeps the operator's pause");
+        compare(st.deskDeadline, 0);
+        compare(Machine.deskInfo(st, t0 + 12 * min).running, false);
     }
 }

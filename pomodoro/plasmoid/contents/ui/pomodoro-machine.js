@@ -20,13 +20,14 @@ var DESK_STAND_MINUTES_DEFAULT = 20;
 var AUTO_START_MINUTES_DEFAULT = 5; // Presence window when the host supplies garbage
 
 // Working hours (SPEC-004, amended by SPEC-007): Auto-start may fire from 06:00
-// local time onward, every day, until today's Work target is reached. There is
-// no end hour.
+// local time onward, every day, until the Work target of the current Work Day is
+// reached. There is no end hour.
+// The Work Day (SPEC-008) starts at this same 06:00 local time: the one constant.
 var WORKING_HOURS_START_MIN = 6 * 60;  // 360 — 06:00 local, inclusive
 
-// Work Minutes (SPEC-007): a minute counts toward today's work while a Work Block
-// runs unpaused and the focused window is a Work App. The Work target is 8 h of
-// Work Minutes per local day; the phase running when it is reached is the day's last.
+// Work Minutes (SPEC-007): a minute counts toward the Work Day's work while a Work
+// Block runs unpaused and the focused window is a Work App. The Work target is 8 h
+// of Work Minutes per Work Day; the phase running when it is reached is the day's last.
 var WORK_TARGET_MS = 8 * 60 * MIN;
 var WORK_ACCRUE_MAX_STEP_MS = 120000; // one accrual step credits at most 2 min
 var DEFAULT_WORK_APPS = "code, code-oss, codium, cursor, konsole, kitty, alacritty, ghostty, zen, firefox, dolphin, kate, okular, obsidian, libreoffice, vscode, libreoffice-writer, libreoffice-calc, libreoffice-impress, libreoffice-draw, libreoffice-math, libreoffice-base, libreoffice-startcenter";
@@ -112,24 +113,55 @@ function normalizePresets(raw) {
     return out;
 }
 
-// Local calendar date key "YYYY-MM-DD" of an epoch-ms instant (SPEC-006 Part A).
 function pad2(n) {
     return (n < 10 ? "0" : "") + n;
 }
 
+// Local calendar date key "YYYY-MM-DD" of an epoch-ms instant. A plain calendar
+// date: the day rules use workDayKey (SPEC-008); dayKey only formats it.
 function dayKey(ms) {
     var d = new Date(ms);
     return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
 }
 
-// The Cycle as the popup shows it (SPEC-006 Part A). blockNo is the Work Block
-// that is running or runs next today: today's effective completed count + 1,
-// where the count is 0 when cycleDay is not today. During a Break it is the
-// block that just finished (today's completedBlocks). largeNext: the Break
-// after blockNo is Large.
+// The Work Day (SPEC-008) runs from 06:00 local time to the next 06:00. Work Minutes,
+// the Work target, the Cycle count and the state file's dayKey all belong to a Work
+// Day. Built with the Date constructor, so a DST day still starts at local 06:00.
+function workDayBoundary(year, month, day) {
+    return new Date(year, month, day, Math.floor(WORKING_HOURS_START_MIN / 60),
+                    WORKING_HOURS_START_MIN % 60, 0, 0).getTime();
+}
+
+// Epoch ms of the latest local 06:00 at or before the instant: when its Work Day began.
+function workDayStart(ms) {
+    var d = new Date(ms);
+    var year = d.getFullYear();
+    var month = d.getMonth();
+    var day = d.getDate();
+    var today = workDayBoundary(year, month, day);
+    return ms >= today ? today : workDayBoundary(year, month, day - 1);
+}
+
+// The Work Day key "YYYY-MM-DD": the calendar date on which the instant's Work Day
+// started. 05:59 on 12 Dec is "2026-12-11"; 06:00 on 12 Dec is "2026-12-12".
+function workDayKey(ms) {
+    return dayKey(workDayStart(ms));
+}
+
+// True when the instant falls in a different Work Day than prevKey. This is the
+// day change that rewrites the snapshot and the state file (SPEC-008).
+function workDayChanged(prevKey, ms) {
+    return workDayKey(ms) !== prevKey;
+}
+
+// The Cycle as the popup shows it (SPEC-006 Part A, SPEC-008). blockNo is the Work
+// Block that is running or runs next in this Work Day: its effective completed count
+// + 1, where the count is 0 when cycleDay is not this Work Day's key. During a Break
+// it is the block that just finished (the Work Day's completedBlocks). largeNext: the
+// Break after blockNo is Large.
 function cycleInfo(state, now) {
     var done = Number(state.completedBlocks);
-    var today = (state.cycleDay === dayKey(now) && isFinite(done) && done > 0)
+    var today = (state.cycleDay === workDayKey(now) && isFinite(done) && done > 0)
         ? Math.floor(done)
         : 0;
     var cycleLength = saneCycleLength(state.cycleLength);
@@ -153,8 +185,8 @@ function initialState() {
         deadline: 0,
         preset: null,
         completedBlocks: 0,   // counts Work Blocks whose break actually started
-        // Local date key ("YYYY-MM-DD") of the last counted Break; "" = unknown.
-        // A Break on another day restarts the Cycle count (SPEC-006 Part A).
+        // Work Day key ("YYYY-MM-DD") of the last counted Break; "" = unknown.
+        // A Break in another Work Day restarts the Cycle count (SPEC-006 Part A, SPEC-008).
         cycleDay: "",
         cycleLength: CYCLE_LENGTH_DEFAULT,
         pendingBreak: false,  // true while working through a delayed break
@@ -185,8 +217,9 @@ function initialState() {
         locked: false,
         paused: false,
         pausedRemainingMs: 0,
-        // Work Minutes (SPEC-007): today's total, the instant the Work target was
-        // reached (0 = not yet) and the last accrual instant (host-only, never persisted).
+        // Work Minutes (SPEC-007): the Work Day key of the total, the Work Day's total,
+        // the instant the Work target was reached (0 = not yet) and the last accrual
+        // instant (host-only, never persisted).
         workDay: "",
         workedMs: 0,
         workTargetReachedAt: 0,
@@ -376,8 +409,9 @@ function autoStartWindowMinutes(v) {
 }
 
 // True when Auto-start may fire at the epoch-ms instant (SPEC-004 as amended by
-// SPEC-007): the local wall clock is at or after 06:00, and today's Work target
-// is not reached yet. There is no end hour. Standard date API only; no config.
+// SPEC-007, SPEC-008): the local wall clock is at or after 06:00, and the Work target
+// of the current Work Day is not reached yet. There is no end hour. Standard date API
+// only; no config.
 function inWorkingHours(state, now) {
     var d = new Date(now);
     var minutesOfDay = d.getHours() * 60 + d.getMinutes();
@@ -403,14 +437,19 @@ function presenceTick(state, now) {
     if (now - since < autoStartWindowMinutes(state.autoStartMinutes) * MIN)
         return state;
     // Working hours (SPEC-004, SPEC-007): Auto-start fires only from 06:00 local
-    // and only while today's Work target is unmet. A rejected tick leaves the
+    // and only while the Work Day's Work target is unmet. A rejected tick leaves the
     // Presence window open, so the first admissible tick fires.
     if (!inWorkingHours(state, now))
         return state;
     var preset = normalizePreset(state.defaultPreset || DEFAULT_PRESET);
     var effects = [{ type: "notifyAutoStart",
                      preset: derivedLabel(preset.workMin, preset.breakMin) }];
-    return enterWork(state, preset, now, effects);
+    // SPEC-008 Part B: an automatic start ends the operator's meeting pause, so the
+    // Desk Clock runs with the new Work Block (deskSync starts its period). deskEnabled
+    // and a due prompt are left alone. A manual start (startPreset) keeps the pause.
+    var started = enterWork(state, preset, now, effects);
+    started.deskUserPaused = false;
+    return started;
 }
 
 // The lock source failed while the machine was loaded: close the Presence
@@ -613,40 +652,33 @@ function isWorkApp(appId, list) {
     return false;
 }
 
-// Epoch ms of local midnight on the day the instant falls in.
-function localMidnight(ms) {
-    var d = new Date(ms);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-}
-
 // Work Minutes accrual. Returns a NEW state (the input is not mutated). The host
 // calls it on every 1 s tick BEFORE tick(), so a Work target reached during a
 // block is recorded before that block's expiry is judged. It credits the interval
 // since the last accrual, but only the part inside a Work Block that runs unpaused
 // while the focused app is a Work App:
-//   - it starts at the latest of the last accrual, the block's start and local
-//     midnight, and ends at the earlier of now and the block's own deadline, so a
-//     Break never counts;
+//   - it starts at the latest of the last accrual, the block's start and the Work
+//     Day's 06:00 start (workDayStart), and ends at the earlier of now and the
+//     block's own deadline, so a Break never counts and a block that runs across
+//     06:00 credits its later part to the new Work Day;
 //   - one call credits at most WORK_ACCRUE_MAX_STEP_MS, so a resume after sleep
 //     never back-fills the downtime.
-// A new local day resets the total and the target instant first. The first call
-// after a restart (lastAccrueAt 0) only records the instant. A non-finite or
-// non-positive `now` changes nothing.
+// A new Work Day (workDayChanged) resets the total and the target instant first,
+// whether or not a Work Block runs. The first call after a restart (lastAccrueAt 0)
+// only records the instant. A non-finite or non-positive `now` changes nothing.
 function accrueWork(state, now, focusedIsWorkApp) {
     var t = Number(now);
     if (!isFinite(t) || t <= 0)
         return state;
     var st = Object.assign({}, state);
-    var day = dayKey(t);
-    if (day !== st.workDay) {
-        st.workDay = day;
+    if (workDayChanged(st.workDay, t)) {
+        st.workDay = workDayKey(t);
         st.workedMs = 0;
         st.workTargetReachedAt = 0;
     }
     var last = nonNegativeMs(state.lastAccrueAt);
     if (st.phase === "work" && st.paused !== true && focusedIsWorkApp === true && last > 0 && t > last) {
-        var from = Math.max(last, nonNegativeMs(st.phaseStartedAt), localMidnight(t));
+        var from = Math.max(last, nonNegativeMs(st.phaseStartedAt), workDayStart(t));
         var to = nonNegativeMs(st.deadline) > 0 ? Math.min(t, st.deadline) : t;
         var step = Math.min(to - from, WORK_ACCRUE_MAX_STEP_MS);
         if (step > 0) {
@@ -664,14 +696,16 @@ function accrueWork(state, now, focusedIsWorkApp) {
     return decorate(st);
 }
 
-// The Work target has been reached today (SPEC-007): the day's total is at least 8 h.
+// The Work target has been reached in the current Work Day (SPEC-007, SPEC-008): the
+// Work Day's total is at least 8 h. A total of an earlier Work Day never counts.
 function workTargetReached(state, now) {
-    return state.workDay === dayKey(now) && nonNegativeMs(state.workedMs) >= WORK_TARGET_MS;
+    return state.workDay === workDayKey(now) && nonNegativeMs(state.workedMs) >= WORK_TARGET_MS;
 }
 
-// Today's Work Minutes for the popup and the state file: 0 on any other day.
+// The current Work Day's Work Minutes for the popup and the state file: 0 on any other
+// Work Day, so a snapshot from yesterday reads zero before any accrual.
 function workInfo(state, now) {
-    var today = state.workDay === dayKey(now);
+    var today = state.workDay === workDayKey(now);
     return {
         workedMs: today ? nonNegativeMs(state.workedMs) : 0,
         targetMs: WORK_TARGET_MS,
@@ -686,7 +720,8 @@ function formatHm(ms) {
     return Math.floor(totalMin / 60) + ":" + pad2(totalMin % 60);
 }
 
-// The state-file JSON (SPEC-007 Part B): {"dayKey","workedMinutes","updatedAt"}
+// The state-file JSON (SPEC-007 Part B, SPEC-008): {"dayKey","workedMinutes","updatedAt"}.
+// dayKey is the Work Day key (workDayKey): the date the Work Day started on.
 // with workedMinutes = workedMs / 60000 rounded to 2 decimals. Returns "" unless
 // every value is valid. The strict pattern below is the last gate: only digits,
 // '.', the date and the fixed keys can ever reach the shell.
@@ -805,9 +840,9 @@ function delayWork(state, now, extensionMs) {
 function enterBreak(state, atInstant) {
     // Normalize defensively: presets can arrive raw from restored snapshots.
     var src = normalizePreset(state.preset);
-    // The Cycle counts per local calendar day (SPEC-006 Part A): a Break on a
-    // new day starts the count from zero, so it is Break 1 and never Large.
-    var day = dayKey(atInstant);
+    // The Cycle counts per Work Day (SPEC-006 Part A, SPEC-008): a Break in a new Work
+    // Day (from 06:00) starts the count from zero, so it is Break 1 and never Large.
+    var day = workDayKey(atInstant);
     var counted = state.cycleDay === day ? state.completedBlocks : 0;
     var breakNo = counted + 1;
     var isLarge = breakNo % saneCycleLength(state.cycleLength) === 0;
