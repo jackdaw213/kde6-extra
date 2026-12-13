@@ -1,6 +1,10 @@
 # SPEC 007: Work Minutes and the work-state file
 
 > **Amended by SPEC-008** (`docs/SPEC-008-day-starts-0600.md`): the day this spec counts is the **Work Day**, which starts at 06:00 local time, not at local midnight. Where the text below says "local day" or "midnight", read "Work Day" or "06:00". `dayKey` is the Work Day key (the date on which the Work Day started), and the state-file contract below carries that wording.
+>
+> **Amended by SPEC-009** (`docs/SPEC-009-target-stop-and-rest-day.md`): the phase in which the Work target is reached
+> stops on the first tick after the target instant. It does not finish first. Where the text below says the phase
+> "finishes, then the timer goes idle", read "stops at once". The rest day (Sunday) is also excluded from Auto-start.
 
 Status: ready-for-agent
 Glossary: `CONTEXT.md` ("Work Minute", "Work Apps", "Work target", "End-of-day stop", "Working hours") · Amends: `docs/SPEC-004-working-hours-auto-start.md` (the hours) and `docs/SPEC-005-end-of-day-stop.md` (the stop's trigger) · Browser side: `pomodoro/bridge/` (`pomodoro_work_bridge.py`, `install.sh`, `test_bridge.py`, written by a separate agent)

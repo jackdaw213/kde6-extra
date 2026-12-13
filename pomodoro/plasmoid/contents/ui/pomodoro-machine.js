@@ -25,6 +25,10 @@ var AUTO_START_MINUTES_DEFAULT = 5; // Presence window when the host supplies ga
 // The Work Day (SPEC-008) starts at this same 06:00 local time: the one constant.
 var WORKING_HOURS_START_MIN = 6 * 60;  // 360 — 06:00 local, inclusive
 
+// The rest day (SPEC-009): the Work Day whose start date is a Sunday, so it runs from
+// Sunday 06:00 to Monday 06:00. Date.getDay() numbers Sunday 0.
+var REST_DAY_WEEKDAY = 0;
+
 // Work Minutes (SPEC-007): a minute counts toward the Work Day's work while a Work
 // Block runs unpaused and the focused window is a Work App. The Work target is 8 h
 // of Work Minutes per Work Day; the phase running when it is reached is the day's last.
@@ -154,6 +158,12 @@ function workDayChanged(prevKey, ms) {
     return workDayKey(ms) !== prevKey;
 }
 
+// True inside the rest day (SPEC-009): the Work Day that started on a Sunday. Auto-start
+// never fires in it, and the first tick of it stops any running phase.
+function isRestDay(ms) {
+    return new Date(workDayStart(ms)).getDay() === REST_DAY_WEEKDAY;
+}
+
 // The Cycle as the popup shows it (SPEC-006 Part A, SPEC-008). blockNo is the Work
 // Block that is running or runs next in this Work Day: its effective completed count
 // + 1, where the count is 0 when cycleDay is not this Work Day's key. During a Break
@@ -224,6 +234,8 @@ function initialState() {
         workedMs: 0,
         workTargetReachedAt: 0,
         lastAccrueAt: 0,
+        // Work Day key of the rest day already handled (SPEC-009); "" = none yet.
+        restDayStopKey: "",
         effects: []
     });
 }
@@ -409,13 +421,14 @@ function autoStartWindowMinutes(v) {
 }
 
 // True when Auto-start may fire at the epoch-ms instant (SPEC-004 as amended by
-// SPEC-007, SPEC-008): the local wall clock is at or after 06:00, and the Work target
-// of the current Work Day is not reached yet. There is no end hour. Standard date API
-// only; no config.
+// SPEC-007, SPEC-008, SPEC-009): the local wall clock is at or after 06:00, the instant
+// is not in the rest day, and the Work target of the current Work Day is not reached
+// yet. There is no end hour. Standard date API only; no config.
 function inWorkingHours(state, now) {
     var d = new Date(now);
     var minutesOfDay = d.getHours() * 60 + d.getMinutes();
-    return minutesOfDay >= WORKING_HOURS_START_MIN && !workTargetReached(state, now);
+    return minutesOfDay >= WORKING_HOURS_START_MIN && !isRestDay(now)
+        && !workTargetReached(state, now);
 }
 
 // The only automatic-start path (SPEC-003): sustained Presence from idle or
@@ -486,7 +499,31 @@ function screenUnlocked(state, now) {
     return decorate(st);
 }
 
+// The rest day begins (SPEC-009) at the first tick of a Sunday Work Day. Each rest day
+// is handled once: restDayStopKey holds its Work Day key. A running Work Block, Break or
+// finished-break wait lands on Idle exactly as endOfDay does; the old cascade does not
+// run for it. Idle and Disabled only record the day. The Desk Clock is synced to now.
+function restDayStart(state, now) {
+    // The Desk Clock counts up to now first, so a period that ended meanwhile keeps its chime.
+    var synced = deskSync(withEffects(state, []), now);
+    var out;
+    if (synced.phase === "work" || synced.phase === "break" || synced.phase === "wait") {
+        var notice = [{ type: "notifyRestDay" }];
+        var stopEffects = synced.phase === "work"
+            ? notice
+            : [{ type: "hideOverlay" }].concat(notice);
+        out = endOfDay(synced, (synced.effects || []).concat(stopEffects));
+    } else {
+        out = Object.assign({}, synced);
+    }
+    out.restDayStopKey = workDayKey(now);
+    return deskSync(out, now);
+}
+
 function tick(state, now) {
+    // The rest day (SPEC-009): handled once per Sunday Work Day, before the cascade.
+    if (isRestDay(now) && state.restDayStopKey !== workDayKey(now))
+        return restDayStart(state, now);
     // Cascade: one tick may cross several phase boundaries (e.g. everything
     // expired while the session was away). Anchors stay at the original
     // expiry instants; effects accumulate across the crossed boundaries.
@@ -499,15 +536,20 @@ function tick(state, now) {
         // A Paused Work Block has no active deadline; it must never expire
         // behind the lock screen (SPEC-003).
         if (st.phase === "work" && st.paused === true) break;
+        // End-of-day stop (SPEC-005, judged by SPEC-007, immediate under SPEC-009): the
+        // Work Block in which the Work target was reached stops on this tick, at the
+        // earlier of now and its own deadline. No Break starts; the day goes idle.
+        if (st.phase === "work" && crossedEndOfDay(st, Math.min(now, st.deadline))) {
+            var stopAt = Math.min(now, st.deadline);
+            var stopped = deskSync(withEffects(st, []), stopAt);
+            st = deskSync(endOfDayFromWork(stopped), stopAt);
+            acc = acc.concat(stopped.effects, st.effects);
+            continue;
+        }
         if (st.phase === "work" && now >= st.deadline) {
             var end = st.deadline;
             var before = deskSync(withEffects(st, []), end);
-            // End-of-day stop (SPEC-005, judged by SPEC-007): the block in which
-            // the Work target was reached ends the day — no Break starts, idle.
-            var afterWork = crossedEndOfDay(before, end)
-                ? endOfDayFromWork(before)
-                : enterBreak(before, end);
-            st = deskSync(afterWork, end);
+            st = deskSync(enterBreak(before, end), end);
             acc = acc.concat(before.effects, st.effects);
             continue;
         }
@@ -739,11 +781,12 @@ function workStateJson(day, workedMs, now) {
     return WORK_STATE_JSON_RE.test(json) ? json : "";
 }
 
-// End-of-day stop (SPEC-005, judged by SPEC-007 Part D): the phase running when
-// the Work target is reached is the day's last. True when the target instant lies
-// inside the phase: phaseStartedAt <= workTargetReachedAt <= at, where `at` is the
-// phase's expiry (or "now" for a manual end). A missing, non-finite or non-positive
-// instant is unknown → false, so a legacy snapshot keeps the old behavior.
+// End-of-day stop (SPEC-005, judged by SPEC-007 Part D; it stops at once under SPEC-009):
+// the phase running when the Work target is reached is the day's last. True when the
+// target instant lies inside the phase: phaseStartedAt <= workTargetReachedAt <= at,
+// where `at` is the phase's expiry, the tick's now when it stops early, or "now" for a
+// manual end. A missing, non-finite or non-positive instant is unknown → false, so a
+// legacy snapshot keeps the old behavior.
 function crossedEndOfDay(state, at) {
     var since = nonNegativeMs(state.phaseStartedAt);
     var reached = nonNegativeMs(state.workTargetReachedAt);
@@ -752,7 +795,7 @@ function crossedEndOfDay(state, at) {
     return reached >= since && reached <= at;
 }
 
-// Common idle landing of the end-of-day stop: nothing timing, nothing pending,
+// Common idle landing of the end-of-day stop and the rest day: nothing timing, nothing pending,
 // no pause. The Cycle restarts (completedBlocks 0) so the next day begins with
 // a fresh cycle. The Desk Clock is untouched here.
 function endOfDay(state, effects) {
@@ -770,7 +813,7 @@ function endOfDay(state, effects) {
     return decorate(st);
 }
 
-// The Work Block in which the target was reached ended: no Break starts; the chime marks its end.
+// The Work Block in which the target was reached stopped: no Break starts; the chime marks its end.
 function endOfDayFromWork(state) {
     return endOfDay(state, [{ type: "chime" }, { type: "notifyEndOfDay" }]);
 }

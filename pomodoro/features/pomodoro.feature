@@ -319,7 +319,7 @@ Feature: Pomodoro panel widget
     Then a fresh Presence window opens
     And after the window Auto-start can fire again
 
-  Feature extension: Working-hours gate for Auto-start (SPEC-004, amended by SPEC-007 and SPEC-008)
+  Feature extension: Working-hours gate for Auto-start (SPEC-004, amended by SPEC-007, SPEC-008 and SPEC-009)
 
   Scenario: Auto-start fires inside Working hours
     Given the widget is idle and auto-start is on with a 5 minute window
@@ -371,12 +371,13 @@ Feature: Pomodoro panel widget
     When I click a preset, Enable, Continue, Skip, or Delay
     Then the action works exactly as it does inside Working hours
 
-# --- End-of-day stop (SPEC-005, judged by the Work target under SPEC-007) ---
+# --- End-of-day stop (SPEC-005, judged by the Work target under SPEC-007, immediate under SPEC-009) ---
 
-  Scenario: The Work Block in which the target is reached finishes, then the timer stops
+  Scenario: The Work Block in which the target is reached stops at once
     Given a 50 minute Work Block started at 09:00 local time with the day's Work Minutes at 7 hours 59 minutes
-    When the target is reached at 09:01 and the Work Block expires at 09:50
-    Then no Break starts
+    When the target is reached at 09:01
+    Then on the next tick the Work Block stops, long before its 09:50 end
+    And no Break starts
     And the timer is idle
     And a notification says "8 hours done — Pomodoro stopped."
 
@@ -417,7 +418,13 @@ Feature: Pomodoro panel widget
     Given a Work Block in which the target was reached at 09:11, locked at 09:20 with 30 minutes left
     When the session unlocks at 10:00
     Then the block resumes with its original start
-    And when it expires at 10:30 the timer is idle and no Break starts
+    And on the next tick the timer is idle and no Break starts
+
+  Scenario: A paused Work Block that reached the target does not stop while it is paused
+    Given a Work Block in which the target was reached at 09:11, locked at 09:20 with 30 minutes left
+    When ticks come at 09:30 while the screen stays locked
+    Then the Work Block stays paused with 30 minutes left
+    And no notification is sent
 
   Scenario: A sleep across the target settles on idle
     Given a Work Block in which the target was reached expires while the session sleeps
@@ -427,7 +434,7 @@ Feature: Pomodoro panel widget
   Scenario: Delaying a Break in which the target was reached keeps the day's end
     Given a Break in which the target was reached, which began at the Work Block's expiry
     When I Delay Break
-    Then work resumes and when it expires no Break starts and the timer is idle
+    Then work resumes and on its first tick no Break starts and the timer is idle
 
   Scenario: A restored phase with no recorded start keeps the old behavior
     Given a snapshot saved before the end-of-day rule existed
@@ -588,3 +595,78 @@ Feature: Pomodoro panel widget
     Given I paused the Desk Clock for a meeting
     When I start a preset by hand
     Then the Desk Clock stays paused
+
+# --- Sunday is a rest day (SPEC-009) ---
+
+  Feature extension: Sunday is a rest day (SPEC-009)
+
+  Scenario: The rest day runs from Sunday 06:00 to Monday 06:00
+    Given it is Sunday at 06:00 local time
+    Then the rest day has begun
+    When it becomes Monday at 05:59 local time
+    Then the rest day has not ended, because it is still Sunday's Work Day
+    When it becomes Monday at 06:00 local time
+    Then the rest day has ended
+
+  Scenario: Auto-start does not fire on Sunday
+    Given the widget is idle and auto-start is on with a 5 minute window
+    When the Presence window elapses on Sunday at 10:00 local time
+    Then no Work Block starts
+    And the Presence window stays open
+
+  Scenario: Auto-start fires at Monday 06:00 after a Sunday
+    Given the Presence window opened on Sunday at 09:50 local time
+    When the window is still elapsed at Monday 05:59 local time
+    Then no Work Block starts
+    When the window is still elapsed at Monday 06:00 local time
+    Then a Work Block of the Default Preset starts
+
+  Scenario: Auto-start still fires on Saturday
+    Given the widget is idle and auto-start is on with a 5 minute window
+    When the Presence window elapses on Saturday at 10:00 local time
+    Then a Work Block of the Default Preset starts
+
+  Scenario: A Work Block running into Sunday stops at 06:00
+    Given a Work Block started on Saturday at 23:00 is running and not paused
+    When the first tick of Sunday comes at 06:00 local time
+    Then the timer is idle
+    And no Break and no finished-break wait start
+    And a notification says "Sunday — Pomodoro off."
+
+  Scenario: A Break or the finished-break wait running into Sunday ends at once
+    Given a Break started on Saturday at 23:55 is running, or the finished-break wait has begun
+    When the first tick of Sunday comes at 06:00 local time
+    Then the timer is idle
+    And the overlay is hidden
+
+  Scenario: A paused Work Block from Saturday is stopped on Sunday
+    Given a Work Block started on Saturday is paused by a screen lock
+    When the first tick of Sunday comes at 06:00 local time
+    Then the pause ends and the timer is idle
+
+  Scenario: An idle timer records the rest day without a notice
+    Given the timer is idle on Sunday
+    When the first tick of Sunday comes
+    Then no notification is sent
+    And the rest day is recorded so that it is handled once
+
+  Scenario: Disabled stays disabled on Sunday
+    Given the timer is disabled for a meeting
+    When the rest day begins
+    Then the timer stays disabled
+    And no notification is sent
+
+  Scenario: A block started by hand on Sunday runs normally
+    Given the rest day has begun
+    When I start a preset by hand at 10:00 on Sunday
+    Then the Work Block runs and its Break starts when it expires
+
+  Scenario: A restart on Sunday does not stop a block started by hand
+    Given the rest day was recorded and I started a Work Block by hand on Sunday
+    When the widget starts again on Sunday
+    Then the Work Block keeps running
+
+  Scenario: The Desk Clock is not changed by the rest day
+    Given the Desk Clock is running
+    When the rest day begins
+    Then the Desk Clock keeps running

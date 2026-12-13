@@ -6,6 +6,10 @@
 > started by hand after the target runs normally, and the stop holds across sleep, lock and restart.
 > The 17:00 mechanics below (`WORKING_HOURS_END_MIN`, `crossedEndOfDay` on 17:00, the 48 h guard, the
 > resume-as-fresh-phase rule) are superseded. The notification now reads "8 hours done — Pomodoro stopped."
+>
+> **Amended by SPEC-009** (`docs/SPEC-009-target-stop-and-rest-day.md`): the block in which the Work target is reached
+> stops on the first tick after the target instant. It no longer runs to its normal end. Where the text below says
+> "runs to its normal end", read "stops at once".
 
 Status: ready-for-agent
 Glossary: `CONTEXT.md` ("End-of-day stop", "Working hours") · Related: `docs/SPEC-004-working-hours-auto-start.md`

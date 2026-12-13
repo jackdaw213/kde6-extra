@@ -1528,10 +1528,12 @@ TestCase {
                           localAt(9, 10), localAt(9, 12), true);
     }
 
-    function test_target_reachedInsideBlock_endsTheDayAtTheBlockEnd() {
+    function test_target_reachedInsideBlock_stopsOnTheNextTick() {
+        // SPEC-009: the block stops on the first tick after the target instant (9:11),
+        // not at its own end (9:50). The exact effect list has no Break overlay.
         var reached = reachedBlock();
         compare(reached.workTargetReachedAt, localAt(9, 11), "the crossing instant, inside the step");
-        var st = Machine.tick(reached, localAt(9, 50));
+        var st = Machine.tick(reached, localAt(9, 12));
         assertIdleClean(st);
         compare(st.completedBlocks, 0, "the day's end restarts the Cycle");
         compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
@@ -1574,8 +1576,10 @@ TestCase {
         var st = Machine.handle(brk, { type: "delayBreak" }, localAt(9, 53));
         compare(st.phase, "work");
         compare(st.phaseStartedAt, localAt(9, 50), "the delayed phase keeps its start");
-        st = Machine.tick(st, localAt(9, 58));
+        // The delayed block keeps its start, so its first tick after the delay ends the day.
+        st = Machine.tick(st, localAt(9, 53, 1));
         assertIdleClean(st);
+        compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
     }
 
     function test_target_startBreakNowInTheTargetBlock_endsTheDay() {
@@ -1592,7 +1596,7 @@ TestCase {
     }
 
     function test_target_manualStartAfterTheDayEnded_runsNormallyWithABreak() {
-        var st = Machine.tick(reachedBlock(), localAt(9, 50));
+        var st = Machine.tick(reachedBlock(), localAt(9, 12));
         assertIdleClean(st);
         st = Machine.handle(st, { type: "startPreset", preset: defaultPreset() }, localAt(17, 30));
         compare(st.phase, "work");
@@ -1602,20 +1606,43 @@ TestCase {
         compare(st.completedBlocks, 1);
     }
 
-    function test_target_pausedBlockReachedBeforeTheLock_endsTheDayAfterResume() {
+    function test_target_pausedBlockReachedBeforeTheLock_endsTheDayOnResume() {
         var st = Machine.handle(reachedBlock(), { type: "screenLocked" }, localAt(9, 20));
         compare(st.paused, true);
         compare(st.pausedRemainingMs, 30 * min);
         st = Machine.handle(st, { type: "screenUnlocked" }, localAt(10, 0));
         compare(st.phaseStartedAt, localAt(9, 0), "the resumed block keeps its start");
         compare(st.deadline, localAt(10, 30));
-        st = Machine.tick(st, localAt(10, 30));
+        // The first tick after the resume stops the block (its target was reached at 9:11).
+        st = Machine.tick(st, localAt(10, 0));
         assertIdleClean(st);
         compare(effectTypes(st), ["chime", "notifyEndOfDay"]);
     }
 
+    function test_target_pausedBlockWithTheTargetReached_doesNotStopWhilePaused() {
+        // The lock came at 9:20, before any tick: the frozen block is not stopped.
+        var st = Machine.handle(reachedBlock(), { type: "screenLocked" }, localAt(9, 20));
+        st = Machine.tick(st, localAt(9, 30));
+        compare(st.phase, "work", "a paused block does not stop");
+        compare(st.paused, true);
+        compare(st.pausedRemainingMs, 30 * min);
+        compare(st.effects.length, 0);
+    }
+
+    function test_target_manualBlockAfterTheStop_runsItsFullLength() {
+        var ended = Machine.tick(reachedBlock(), localAt(9, 12));
+        assertIdleClean(ended);
+        var st = Machine.handle(ended, { type: "startPreset", preset: defaultPreset() }, localAt(9, 20));
+        st = Machine.tick(st, localAt(10, 9));
+        compare(st.phase, "work", "a block started by hand runs to its own end");
+        compare(st.deadline, localAt(10, 10));
+        st = Machine.tick(st, localAt(10, 10));
+        compare(st.phase, "break");
+        compare(st.completedBlocks, 1);
+    }
+
     function test_target_nextDay_clearsTheTargetAndTheFirstBlockBreaks() {
-        var ended = Machine.tick(reachedBlock(), localAt(9, 50));
+        var ended = Machine.tick(reachedBlock(), localAt(9, 12));
         var nextDay = localOn(2026, 0, 2, 0, 0);
         var morning = accrueStep(ended, atLocal(nextDay, 8, 59), atLocal(nextDay, 9, 0), false);
         compare(morning.workDay, workDayOn(2026, 0, 2));
@@ -1659,7 +1686,8 @@ TestCase {
             workedMs: Machine.WORK_TARGET_MS, workTargetReachedAt: localAt(9, 11),
             lastAccrueAt: 0, effects: []
         });
-        assertIdleClean(Machine.tick(raw, localAt(9, 50)));
+        // The first tick after the restore stops it; the raw deadline (9:50) is not waited for.
+        assertIdleClean(Machine.tick(raw, localAt(9, 20)));
     }
 
     function test_target_sleepCascade_reachedInTheBlock_endsOnWake() {
@@ -1669,11 +1697,12 @@ TestCase {
     }
 
     function test_target_deskPromptSurvivesTheDayEnd() {
-        // The Desk Clock is independent: its prompt due inside the block stays up.
+        // The Desk Clock is independent: its sit period ends at 9:40, inside the block.
+        // The target is reached at 9:45, so the stop at 9:46 finds the prompt due.
         var block = Machine.handle(freshState(), { type: "startPreset", preset: defaultPreset() }, localAt(9, 0));
         block = accrueStep(dayWork(block, Machine.WORK_TARGET_MS - min, 0, 0),
-                           localAt(9, 10), localAt(9, 12), true);
-        var st = Machine.tick(block, localAt(9, 50));
+                           localAt(9, 44), localAt(9, 46), true);
+        var st = Machine.tick(block, localAt(9, 46));
         assertIdleClean(st);
         compare(st.deskDue, true);
         compare(effectTypes(st), ["chime", "chime", "notifyEndOfDay"]);
@@ -2280,5 +2309,153 @@ TestCase {
         compare(st.deskUserPaused, true, "a manual start keeps the operator's pause");
         compare(st.deskDeadline, 0);
         compare(Machine.deskInfo(st, t0 + 12 * min).running, false);
+    }
+
+    // --- SPEC-009: Sunday is a rest day (the Work Day that starts on a Sunday) ---
+    // Jan 1 2026 is a Thursday: Saturday is Jan 3, Sunday Jan 4, Monday Jan 5.
+    // Every instant is built with localOn, so the suite is timezone-independent.
+
+    // A Work Block started by hand at a local instant on an explicit date, Desk Clock off.
+    function quietBlockOn(y, m, d, h, mi, preset) {
+        var st = Machine.decorate(Object.assign({}, freshState(), { deskEnabled: false }));
+        return Machine.handle(st, { type: "startPreset", preset: preset || defaultPreset() },
+                              localOn(y, m, d, h, mi));
+    }
+
+    // An 8-hour block: it is still running when the next 06:00 comes.
+    function longPreset() {
+        return { label: "8h", workMin: 480, breakMin: 5 };
+    }
+
+    function test_restDay_initialStateHasNoKey() {
+        compare(freshState().restDayStopKey, "");
+    }
+
+    function test_restDay_isTheWorkDayThatStartsOnASunday() {
+        compare(new Date(2026, 0, 4).getDay(), 0, "4 Jan 2026 is a Sunday");
+        verify(Machine.isRestDay(localOn(2026, 0, 4, 6, 0)), "Sunday 06:00 starts the rest day");
+        verify(Machine.isRestDay(localOn(2026, 0, 4, 10, 0)), "Sunday 10:00");
+        verify(Machine.isRestDay(localOn(2026, 0, 5, 5, 59)), "Monday 05:59 is still the Sunday Work Day");
+        verify(!Machine.isRestDay(localOn(2026, 0, 4, 5, 59)), "Sunday 05:59 is the Saturday Work Day");
+        verify(!Machine.isRestDay(localOn(2026, 0, 5, 6, 0)), "Monday 06:00 begins a Monday Work Day");
+        verify(!Machine.isRestDay(localOn(2026, 0, 3, 10, 0)), "Saturday is not a rest day");
+    }
+
+    function test_restDay_autoStartIsRefusedOnSunday_andFiresAtMondaySix() {
+        var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, localOn(2026, 0, 4, 9, 50));
+        st = Machine.handle(st, { type: "presenceTick" }, localOn(2026, 0, 4, 10, 0));
+        compare(st.phase, "idle", "Sunday 10:00 is the rest day");
+        st = Machine.handle(st, { type: "presenceTick" }, localOn(2026, 0, 4, 23, 0));
+        compare(st.phase, "idle", "Sunday 23:00 too");
+        compare(st.presenceSince, localOn(2026, 0, 4, 9, 50), "the Presence window stays open");
+        st = Machine.handle(st, { type: "presenceTick" }, localOn(2026, 0, 5, 5, 59));
+        compare(st.phase, "idle", "Monday 05:59 is still the Sunday Work Day");
+        st = Machine.handle(st, { type: "presenceTick" }, localOn(2026, 0, 5, 6, 0));
+        compare(st.phase, "work", "Monday 06:00 fires normally");
+        compare(st.deadline, localOn(2026, 0, 5, 6, 0) + 55 * min);
+    }
+
+    function test_restDay_autoStartStillFiresOnSaturday() {
+        var st = Machine.handle(autoState(true, 5), { type: "screenUnlocked" }, localOn(2026, 0, 3, 9, 55));
+        st = Machine.handle(st, { type: "presenceTick" }, localOn(2026, 0, 3, 10, 0));
+        compare(st.phase, "work", "Saturday is an ordinary Work Day");
+    }
+
+    function test_restDay_saturdayBlockRunningAtSundaySix_stopsAtOnceWithTheNotice() {
+        // The rest day stops the block itself, not through the old cascade (no Break, no wait).
+        var block = quietBlockOn(2026, 0, 3, 23, 0, longPreset());
+        var st = Machine.tick(block, localOn(2026, 0, 4, 6, 0, 1));
+        assertIdleClean(st);
+        compare(st.completedBlocks, 0, "the Cycle restarts");
+        compare(effectTypes(st), ["notifyRestDay"]);
+        compare(st.restDayStopKey, workDayOn(2026, 0, 4));
+    }
+
+    function test_restDay_fiveFiftyNineOnSunday_isStillTheSaturdayWorkDay() {
+        var block = quietBlockOn(2026, 0, 3, 23, 0, longPreset());
+        var before = Machine.tick(block, localOn(2026, 0, 4, 5, 59, 59));
+        compare(before.phase, "work", "05:59:59 is the Saturday Work Day: nothing stops");
+        compare(before.restDayStopKey, "");
+        var after = Machine.tick(before, localOn(2026, 0, 4, 6, 0, 0));
+        compare(after.phase, "idle", "06:00:00 begins the rest day");
+    }
+
+    function test_restDay_breakOrWaitAcrossSundaySix_landsIdleAndHidesTheOverlay() {
+        // A Break that would end at 06:10 stops at 06:00:01 and takes the overlay down.
+        var brk = rawBreak(localOn(2026, 0, 3, 23, 55), localOn(2026, 0, 4, 6, 10));
+        var st = Machine.tick(brk, localOn(2026, 0, 4, 6, 0, 1));
+        assertIdleClean(st);
+        compare(effectTypes(st), ["hideOverlay", "notifyRestDay"]);
+
+        var wait = Machine.decorate(Object.assign({}, freshState(), {
+            phase: "wait", continueEnabled: true, preset: defaultPreset(), deskEnabled: false
+        }));
+        st = Machine.tick(wait, localOn(2026, 0, 4, 6, 0, 1));
+        assertIdleClean(st);
+        compare(effectTypes(st), ["hideOverlay", "notifyRestDay"]);
+    }
+
+    function test_restDay_pausedSaturdayBlock_isStoppedWithItsPauseCleared() {
+        var locked = Machine.handle(quietBlockOn(2026, 0, 3, 23, 0, longPreset()),
+                                    { type: "screenLocked" }, localOn(2026, 0, 3, 23, 30));
+        compare(locked.paused, true);
+        var st = Machine.tick(locked, localOn(2026, 0, 4, 6, 0, 1));
+        assertIdleClean(st);
+        compare(effectTypes(st), ["notifyRestDay"]);
+    }
+
+    function test_restDay_idleOnSunday_recordsTheDayWithoutEffects() {
+        var st = Machine.tick(freshState(), localOn(2026, 0, 4, 10, 0));
+        compare(st.phase, "idle");
+        compare(st.restDayStopKey, "2026-01-04");
+        compare(st.effects.length, 0);
+        st = Machine.tick(st, localOn(2026, 0, 4, 11, 0));
+        compare(st.restDayStopKey, "2026-01-04", "recorded once for the Sunday");
+    }
+
+    function test_restDay_disabledOnSunday_staysDisabled() {
+        // Desk Clock off: a sit period that ends while Disabled would raise its own chime.
+        var quiet = Machine.decorate(Object.assign({}, freshState(), { deskEnabled: false }));
+        var disabled = Machine.handle(quiet, { type: "disable" }, localOn(2026, 0, 3, 20, 0));
+        var st = Machine.tick(disabled, localOn(2026, 0, 4, 10, 0));
+        compare(st.phase, "disabled");
+        compare(st.restDayStopKey, "2026-01-04");
+        compare(st.effects.length, 0);
+    }
+
+    function test_restDay_manualStartAfterTheKey_runsItsBlockNormally() {
+        var keyed = Machine.tick(freshState(), localOn(2026, 0, 4, 6, 0, 1));
+        var st = Machine.handle(keyed, { type: "startPreset", preset: defaultPreset() },
+                                localOn(2026, 0, 4, 10, 0));
+        compare(st.phase, "work", "a manual start is allowed on the rest day");
+        st = Machine.tick(st, localOn(2026, 0, 4, 10, 30));
+        compare(st.phase, "work", "the day's key stops nothing a second time");
+        st = Machine.tick(st, localOn(2026, 0, 4, 10, 50));
+        compare(st.phase, "break", "the block reaches its Break normally");
+        compare(st.completedBlocks, 1);
+    }
+
+    function test_restDay_restoredKeyKeepsAManualBlockRunning() {
+        // A restart on the rest day restores its key, so a block started by hand is not stopped again.
+        var raw = Machine.decorate({
+            phase: "work", deadline: localOn(2026, 0, 4, 11, 0),
+            preset: { label: "60/5", workMin: 60, breakMin: 5 },
+            completedBlocks: 0, cycleLength: 4, cycleDay: "", pendingBreak: false,
+            continueEnabled: false, largeBreak: false, deskEnabled: false,
+            phaseStartedAt: localOn(2026, 0, 4, 10, 0), restDayStopKey: workDayOn(2026, 0, 4),
+            effects: []
+        });
+        var st = Machine.tick(raw, localOn(2026, 0, 4, 10, 30));
+        compare(st.phase, "work");
+        compare(st.effects.length, 0);
+    }
+
+    function test_restDay_stopLeavesTheDeskClockRunning() {
+        var block = Machine.handle(freshState(), { type: "startPreset", preset: longPreset() },
+                                   localOn(2026, 0, 3, 23, 0));
+        var st = Machine.tick(block, localOn(2026, 0, 4, 6, 0, 1));
+        assertIdleClean(st);
+        compare(st.deskEnabled, true, "the Desk Clock setting is untouched");
+        compare(Machine.deskInfo(st, localOn(2026, 0, 4, 6, 0, 1)).running, true);
     }
 }

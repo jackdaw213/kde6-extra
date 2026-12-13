@@ -230,7 +230,8 @@ PlasmoidItem {
                 || next.deskUserPaused !== controller.state.deskUserPaused
                 || next.paused !== controller.state.paused
                 || next.pausedRemainingMs !== controller.state.pausedRemainingMs
-                || next.autoStartArmed !== controller.state.autoStartArmed;
+                || next.autoStartArmed !== controller.state.autoStartArmed
+                || next.restDayStopKey !== controller.state.restDayStopKey;
             controller.state = Machine.decorate(next);
             // The heartbeat is the desk prompt's clock: a period that ends shows it here.
             controller.syncOverlay();
@@ -277,6 +278,9 @@ PlasmoidItem {
                 case "notifyEndOfDay":
                     root.notifierBridge.notifyEndOfDay();
                     break;
+                case "notifyRestDay":
+                    root.notifierBridge.notifyRestDay();
+                    break;
                 }
             }
         }
@@ -305,7 +309,9 @@ PlasmoidItem {
                 // Work Minutes (SPEC-007): the Work Day's total and when the Work target was reached.
                 workDay: controller.state.workDay || "",
                 workedMs: controller.state.workedMs || 0,
-                workTargetReachedAt: controller.state.workTargetReachedAt || 0
+                workTargetReachedAt: controller.state.workTargetReachedAt || 0,
+                // Work Day key of the rest day already handled (SPEC-009).
+                restDayStopKey: controller.state.restDayStopKey || ""
             });
         }
 
@@ -387,6 +393,9 @@ PlasmoidItem {
                 && isFinite(snap.workedMs) && snap.workedMs >= 0;
             var validReachedAt = !!snap && typeof snap.workTargetReachedAt === "number"
                 && isFinite(snap.workTargetReachedAt) && snap.workTargetReachedAt >= 0;
+            // The rest day already handled (SPEC-009): a Work Day key, or none.
+            var validRestDay = !!snap && typeof snap.restDayStopKey === "string"
+                && /^\d{4}-\d{2}-\d{2}$/.test(snap.restDayStopKey);
             // Pause fields only restore onto a Work Block; a work phase with no
             // active deadline is legal only while paused (ADR-0003).
             var paused = !!(snap && snap.paused === true && snap.phase === "work" && validPausedRem);
@@ -432,6 +441,7 @@ PlasmoidItem {
                     workedMs: validWorkDay && validWorkedMs ? snap.workedMs : 0,
                     workTargetReachedAt: validWorkDay && validReachedAt ? snap.workTargetReachedAt : 0,
                     lastAccrueAt: 0,
+                    restDayStopKey: validRestDay ? snap.restDayStopKey : "",
                     effects: []
                 });
             } else {
@@ -627,6 +637,9 @@ PlasmoidItem {
         }
         function notifyEndOfDay() {
             console.warn("pomodoro: notification module unavailable, end-of-day notice skipped");
+        }
+        function notifyRestDay() {
+            console.warn("pomodoro: notification module unavailable, rest-day notice skipped");
         }
     }
     readonly property var notifierBridge: notifierLoader.status === Loader.Ready && notifierLoader.item
