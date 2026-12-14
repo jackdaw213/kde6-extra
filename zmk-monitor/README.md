@@ -25,6 +25,8 @@ ZMK Studio app. Design and phases: [PLAN.md](PLAN.md).
 `plasmoid/` is the KDE Plasma 6 widget `org.kde.zmkmonitor` ("ZMK Keyboard").
 `kwin/focus.js` is the KWin script that reports the focused window to the daemon.
 
+`editor/` is the keymap editor window (PySide6 and QML). See [Editor](#editor).
+
 ## Run
 
 Run from `daemon/`:
@@ -72,8 +74,39 @@ It writes `~/.config/systemd/user/zmk-monitor.service` (`python3 -m zmkmon`, wor
 with `kpackagetool6`, or upgrades it when it is installed. Restart plasmashell, or log out and
 in, to load a new widget version.
 
-The editor button starts `editor/zmk_editor.py`. That file comes in phase P3. Until then the
-button shows `NO_EDITOR`.
+The editor button starts `editor/zmk_editor.py`. If that file is missing, the button shows `NO_EDITOR`.
+
+## Editor
+
+`editor/zmk_editor.py` opens the keymap editor. Start it from the widget (Edit keymap) or by hand:
+
+```sh
+python3 editor/zmk_editor.py            # the window
+python3 editor/zmk_editor.py --probe    # read the data, print a JSON summary, exit (no window)
+```
+
+The editor talks only to the daemon on the session bus. It never opens the keyboard.
+
+- Keys: the physical layout drawn to fit the window. Each key shows its binding: a HID key
+  (`Esc`, `Ctrl+C`), a layer (`MO raise`), a hold-tap (hold over tap, two lines), `▽` for
+  transparent and empty for none. Hover a key for the full description.
+- Click a key: choose a behavior and its parameters. A key picker with search and modifier
+  boxes gives HID keys. Apply sends `SetBinding`. The daemon error text shows on failure.
+- Layers: tabs, rename, add (only when the keymap has a free layer), remove (asks first), move.
+- Bottom bar: unsaved state, Save, Discard (asks first), Backup (JSON, the same format as
+  `python3 -m zmkmon backup`). Closing with unsaved changes asks: Save, Discard or Cancel.
+
+Decisions:
+
+- A layer parameter holds the layer ID (`layers[].id`), not the index. ZMK activates a layer by
+  its ID (`zmk_keymap_layer_activate(param1)`). The fixture has ID equal to index, so the fixture
+  does not prove it. The firmware source does.
+- Rotation: `r` is in 1/100 degree, positive is clockwise on screen, as ZMK documents. `rx` and
+  `ry` are absolute layout coordinates. The thumb keys of the Sofle use them.
+- Writes use typed D-Bus arguments (`u` for uint32). The editor calls the daemon through
+  `dbus-python` on a worker thread. QtDBus would send these values as `i` or `x`.
+
+Tests: `editor/tests/` (unit tests and an offscreen QML smoke test). The gate runs them.
 
 ## Firmware feed and auto game layer
 

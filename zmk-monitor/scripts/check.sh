@@ -10,9 +10,9 @@ cd "$root" || exit 2
 
 scratch="$(mktemp -d)" || exit 2
 trap 'rm -rf "$scratch"' EXIT
-export XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/runtime"
+export XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/runtime" XDG_CACHE_HOME="$scratch/cache"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/no-session-bus"
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR" || exit 2
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$XDG_CACHE_HOME" && chmod 700 "$XDG_RUNTIME_DIR" || exit 2
 
 # Qt 6 tools. /usr/bin/qmllint and /usr/bin/qmltestrunner are the Qt 5 builds: do not use them.
 QT6_BIN="${QT6_BIN:-/usr/lib/qt6/bin}"
@@ -37,6 +37,24 @@ if python3 -m unittest discover -s daemon/tests -t daemon; then
     pass "daemon unit tests"
 else
     fail "daemon unit tests"
+fi
+
+stage "2b. editor unit tests (no Qt window; the fake bus answers from the Sofle fixture)"
+if [ ! -d editor/tests ]; then
+    skip "editor/tests does not exist yet"
+elif python3 -m unittest discover -s editor/tests -t editor -p 'test_*.py'; then
+    pass "editor unit tests"
+else
+    fail "editor unit tests"
+fi
+
+stage "2c. editor QML smoke test (offscreen: the window loads and draws the keymap)"
+if [ ! -d editor/tests ]; then
+    skip "editor/tests does not exist yet"
+elif QT_QPA_PLATFORM=offscreen timeout 120 python3 -m unittest discover -s editor/tests -t editor -p 'smoke_*.py'; then
+    pass "editor QML smoke test"
+else
+    fail "editor QML smoke test"
 fi
 
 stage "3. qmllint (widget, editor and test QML, plus the widget JS; no output allowed)"
