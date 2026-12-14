@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # THE GATE for zmk-monitor (PLAN.md "Gate"). Exits 0 only if every stage passes.
 # Stages whose files do not exist yet print SKIP and do not fail.
-# Hermetic: config and runtime dirs point at a temp dir (~/.config is read-only in the sandbox).
+# Hermetic: config and runtime dirs point at a temp dir (~/.config is read-only in the sandbox),
+# and the session bus address points at a socket that does not exist, so no daemon can answer.
 set -u
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 2
@@ -10,7 +11,12 @@ cd "$root" || exit 2
 scratch="$(mktemp -d)" || exit 2
 trap 'rm -rf "$scratch"' EXIT
 export XDG_CONFIG_HOME="$scratch/config" XDG_RUNTIME_DIR="$scratch/runtime"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/no-session-bus"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR" || exit 2
+
+# Qt 6 tools. /usr/bin/qmllint and /usr/bin/qmltestrunner are the Qt 5 builds: do not use them.
+QT6_BIN="${QT6_BIN:-/usr/lib/qt6/bin}"
+QT6_QML="${QT6_QML:-/usr/lib/qt6/qml}"
 
 failures=0
 stage() { printf '\n== %s\n' "$1"; }
@@ -33,13 +39,15 @@ else
     fail "daemon unit tests"
 fi
 
-stage "3. qmllint (widget and editor QML)"
-mapfile -t qml_files < <(find plasmoid editor -name '*.qml' 2>/dev/null | sort)
+stage "3. qmllint (widget, editor and test QML, plus the widget JS; no output allowed)"
+mapfile -t qml_files < <(find plasmoid editor tests -name '*.qml' -o -name '*.js' 2>/dev/null | sort)
 if [ "${#qml_files[@]}" -eq 0 ]; then
     skip "no widget or editor QML files yet"
-elif qmllint "${qml_files[@]}"; then
+elif "$QT6_BIN/qmllint" -I "$QT6_QML" "${qml_files[@]}" > "$scratch/qmllint.txt" 2>&1 \
+        && [ ! -s "$scratch/qmllint.txt" ]; then
     pass "qmllint ${#qml_files[@]} file(s)"
 else
+    cat "$scratch/qmllint.txt"
     fail "qmllint"
 fi
 
@@ -50,7 +58,8 @@ if [ "${#qml_tests[@]}" -eq 0 ]; then
 else
     qml_ok=1
     for test_file in "${qml_tests[@]}"; do
-        if ! QT_QPA_PLATFORM=offscreen qmltestrunner -platform offscreen -input "$test_file"; then
+        # The timeout turns a frozen runner into a FAIL instead of a hung gate.
+        if ! QT_QPA_PLATFORM=offscreen timeout 120 "$QT6_BIN/qmltestrunner" -platform offscreen -input "$test_file"; then
             qml_ok=0
         fi
     done
@@ -74,6 +83,25 @@ if result.isError():
     sys.exit(1)
 PY
     then pass "QJSEngine parse"; else fail "QJSEngine parse kwin/focus.js"; fi
+fi
+
+stage "6. installer and widget metadata"
+if [ ! -f install.sh ]; then
+    fail "install.sh is missing"
+elif bash -n install.sh; then
+    pass "bash -n install.sh"
+    if command -v shellcheck >/dev/null 2>&1; then
+        if shellcheck install.sh scripts/check.sh; then pass "shellcheck"; else fail "shellcheck"; fi
+    else
+        skip "shellcheck is not installed"
+    fi
+else
+    fail "bash -n install.sh"
+fi
+if [ -f plasmoid/metadata.json ] && python3 -m json.tool plasmoid/metadata.json > /dev/null; then
+    pass "plasmoid/metadata.json is valid JSON"
+else
+    fail "plasmoid/metadata.json"
 fi
 
 printf '\n'

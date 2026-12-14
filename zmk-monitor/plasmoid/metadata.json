@@ -1,0 +1,21 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "dev@localhost",
+                "Name": "zmk-monitor contributors"
+            }
+        ],
+        "BugReportUrl": "",
+        "Category": "Utilities",
+        "Description": "Shows the layer and battery of a ZMK keyboard from the zmk-monitor daemon.",
+        "Icon": "input-keyboard",
+        "Id": "org.kde.zmkmonitor",
+        "License": "GPL-2.0-or-later",
+        "Name": "ZMK Keyboard",
+        "Version": "0.1",
+        "Website": ""
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

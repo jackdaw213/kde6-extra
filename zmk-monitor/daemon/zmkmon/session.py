@@ -119,6 +119,7 @@ class DeviceSession:
         self.ready = False
         self._cache: dict[str, Any] = {}
         self._tasks: dict[str, Future[Any]] = {}
+        self._last_keymap: m.Keymap | None = None
 
     def feed(self, chunk: bytes) -> None:
         self.client.feed(chunk)
@@ -140,6 +141,10 @@ class DeviceSession:
 
     def keymap(self) -> Future[m.Keymap]:
         return self._load("keymap", self._fetch_keymap)
+
+    def known_keymap(self) -> m.Keymap | None:
+        """The last keymap read in this connection, or None. Never asks the keyboard."""
+        return self._last_keymap
 
     def behaviors(self) -> Future[dict[int, m.GetBehaviorDetailsResponse]]:
         return self._load("behaviors", self._fetch_behaviors)
@@ -215,6 +220,8 @@ class DeviceSession:
 
     def _fetch_keymap(self) -> Task[m.Keymap]:
         keymap = yield self.client.get_keymap()
+        self._last_keymap = keymap
+        self._on_change()
         return keymap
 
     def _fetch_behaviors(self) -> Task[dict[int, m.GetBehaviorDetailsResponse]]:
