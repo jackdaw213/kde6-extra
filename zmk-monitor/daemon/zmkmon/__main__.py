@@ -1,0 +1,102 @@
+"""Command line for zmkmond.
+
+  python3 -m zmkmon            run the D-Bus service (same as "serve")
+  python3 -m zmkmon dump      print a JSON summary of the keyboard, then exit
+  python3 -m zmkmon backup P   write a full JSON backup to path P, then exit
+
+dump and backup only send read requests to the keyboard.
+"""
+
+import argparse
+import json
+import logging
+import sys
+from collections.abc import Sequence
+from datetime import datetime, timezone
+from concurrent.futures import Future
+from typing import Any
+
+import dbus
+import dbus.mainloop.glib
+from gi.repository import GLib
+
+from . import views
+from .bluez import BlueZMonitor
+from .service import GLibScheduler, run_service
+from .session import DeviceManager, Snapshot
+
+log = logging.getLogger("zmkmon")
+
+
+def snapshot_keyboard(timeout: float) -> Snapshot:
+    """Connect, wait for the setup, load all data, return. Raises on timeout or error."""
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    system_bus = dbus.SystemBus()
+    loop = GLib.MainLoop()
+    scheduler = GLibScheduler()
+    outcome: dict[str, Any] = {}
+    started = False
+
+    def deliver(done: Future[Snapshot]) -> None:
+        if done.cancelled():
+            outcome["error"] = RuntimeError("snapshot was cancelled")
+        elif done.exception() is not None:
+            outcome["error"] = done.exception()
+        else:
+            outcome["snapshot"] = done.result()
+        loop.quit()
+
+    def on_change() -> None:
+        nonlocal started
+        session = devices.session
+        if started or session is None or not session.ready:
+            return
+        started = True
+        session.snapshot().add_done_callback(deliver)
+
+    def give_up() -> None:
+        outcome.setdefault("error", TimeoutError(f"keyboard was not ready after {timeout:g} s"))
+        loop.quit()
+
+    devices = DeviceManager(scheduler, on_change=on_change)
+    monitor = BlueZMonitor(system_bus, devices)
+    scheduler.call_later(timeout, give_up)
+    monitor.start()
+    loop.run()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["snapshot"]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="zmkmon", description="ZMK keyboard monitor daemon")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("serve", help="run the D-Bus service (default)")
+    dump = commands.add_parser("dump", help="print a JSON summary of the keyboard, then exit")
+    backup = commands.add_parser("backup", help="write a full JSON backup, then exit")
+    backup.add_argument("path", help="output file")
+    for sub in (dump, backup):
+        sub.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for the keyboard")
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stderr
+    )
+    command = args.command or "serve"
+    try:
+        if command == "serve":
+            return run_service()
+        snapshot = snapshot_keyboard(args.timeout)
+        if command == "dump":
+            print(json.dumps(views.dump_summary(snapshot), indent=2))
+            return 0
+        stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        views.write_backup(args.path, views.backup_document(snapshot, stamp))
+        print(f"wrote {args.path}")
+        return 0
+    except Exception as exc:
+        log.error("%s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

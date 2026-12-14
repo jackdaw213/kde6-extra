@@ -1,0 +1,324 @@
+"""Keyboard session: one Studio client, the cached device data and the writes.
+
+DeviceSession owns the StudioClient of one link. It loads the device data once
+per connection and keeps it in a cache. DeviceManager picks the keyboard to use
+from the BlueZ links (it implements bluez.LinkListener).
+
+Async steps are generators that yield futures; spawn() drives them.
+"""
+
+import logging
+from collections.abc import Callable, Generator
+from concurrent.futures import CancelledError, Future
+from dataclasses import dataclass
+from typing import Any, Protocol, TypeVar
+
+from . import messages as m
+from .studio import DEFAULT_TIMEOUT, ConnectionLost, Scheduler, StudioClient, Transport
+
+log = logging.getLogger(__name__)
+
+T = TypeVar("T")
+Task = Generator[Future[Any], Any, T]
+
+
+def spawn(task: Task[T]) -> Future[T]:
+    """Run a generator that yields futures. The returned future gets its return value."""
+    result: Future[T] = Future()
+
+    def advance(value: Any = None, error: BaseException | None = None) -> None:
+        try:
+            awaited = task.throw(error) if error is not None else task.send(value)
+        except StopIteration as stop:
+            _settle(result, value=stop.value)
+            return
+        except Exception as exc:
+            _settle(result, error=exc)
+            return
+        awaited.add_done_callback(_resume)
+
+    def _resume(done: Future[Any]) -> None:
+        if done.cancelled():
+            advance(error=CancelledError("awaited request was cancelled"))
+            return
+        error = done.exception()
+        if error is None:
+            advance(value=done.result())
+        else:
+            advance(error=error)
+
+    advance()
+    return result
+
+
+def _settle(result: Future[Any], value: Any = None, error: BaseException | None = None) -> None:
+    if result.done():
+        return
+    if error is not None:
+        result.set_exception(error)
+    else:
+        result.set_result(value)
+
+
+def _done(value: T) -> Future[T]:
+    future: Future[T] = Future()
+    future.set_result(value)
+    return future
+
+
+def log_failure(what: str) -> Callable[[Future[Any]], None]:
+    def callback(done: Future[Any]) -> None:
+        if not done.cancelled() and done.exception() is not None:
+            log.warning("%s: %s", what, done.exception())
+
+    return callback
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """Everything the backup and dump commands need."""
+
+    device_name: str | None
+    serial: bytes
+    lock_state: m.LockState | None
+    unsaved: bool
+    layouts: m.PhysicalLayouts
+    keymap: m.Keymap
+    behaviors: dict[int, m.GetBehaviorDetailsResponse]
+
+
+class KeyboardLink(Protocol):
+    """What DeviceSession needs from a BlueZ link (bluez.GattLink)."""
+
+    address: str
+    battery: int | None
+    on_value: Callable[[bytes], None] | None
+
+    def send(self, data: bytes) -> None: ...
+
+
+class DeviceSession:
+    def __init__(
+        self,
+        transport: Transport,
+        scheduler: Scheduler,
+        *,
+        address: str,
+        on_change: Callable[[], None],
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> None:
+        self.address = address
+        self.client = StudioClient(transport, scheduler, timeout=timeout)
+        self.client.on_lock_state = self._set_lock_state
+        self.client.on_unsaved_changes = self._set_unsaved
+        self._on_change = on_change
+        self.device_name: str | None = None
+        self.serial: bytes | None = None
+        self.lock_state: m.LockState | None = None
+        self.unsaved = False
+        self.ready = False
+        self._cache: dict[str, Any] = {}
+        self._tasks: dict[str, Future[Any]] = {}
+
+    def feed(self, chunk: bytes) -> None:
+        self.client.feed(chunk)
+
+    def start(self) -> Future[None]:
+        """Load the device info, lock state, layouts and keymap. Behaviors load on demand."""
+        future = spawn(self._initialise())
+        future.add_done_callback(log_failure("keyboard setup failed"))
+        return future
+
+    def close(self) -> None:
+        self.ready = False
+        self.client.close(ConnectionLost("keyboard disconnected"))
+
+    # --- cached reads ------------------------------------------------------
+
+    def layouts(self) -> Future[m.PhysicalLayouts]:
+        return self._load("layouts", self._fetch_layouts)
+
+    def keymap(self) -> Future[m.Keymap]:
+        return self._load("keymap", self._fetch_keymap)
+
+    def behaviors(self) -> Future[dict[int, m.GetBehaviorDetailsResponse]]:
+        return self._load("behaviors", self._fetch_behaviors)
+
+    def snapshot(self) -> Future[Snapshot]:
+        return spawn(self._snapshot())
+
+    def check_unsaved(self) -> Future[bool]:
+        return spawn(self._check_unsaved())
+
+    # --- writes (RAM until save_changes) -----------------------------------
+
+    def set_layer_binding(
+        self, layer_id: int, key_position: int, behavior_id: int, param1: int, param2: int
+    ) -> Future[None]:
+        binding = m.BehaviorBinding(behavior_id=behavior_id, param1=param1, param2=param2)
+        return self._write(lambda: self.client.set_layer_binding(layer_id, key_position, binding))
+
+    def add_layer(self) -> Future[m.AddLayerResponseDetails]:
+        return self._write(self.client.add_layer)
+
+    def remove_layer(self, index: int) -> Future[None]:
+        return self._write(lambda: self.client.remove_layer(index))
+
+    def move_layer(self, start_index: int, dest_index: int) -> Future[m.Keymap]:
+        return self._write(lambda: self.client.move_layer(start_index, dest_index))
+
+    def rename_layer(self, layer_id: int, name: str) -> Future[None]:
+        return self._write(lambda: self.client.set_layer_props(layer_id, name))
+
+    def save_changes(self) -> Future[None]:
+        return self._write(self.client.save_changes, keymap_changed=False)
+
+    def discard_changes(self) -> Future[None]:
+        return self._write(self.client.discard_changes)
+
+    # --- internals ---------------------------------------------------------
+
+    def _initialise(self) -> Task[None]:
+        info = yield self.client.get_device_info()
+        self.device_name = info.name
+        self.serial = info.serial_number
+        self._on_change()
+        self.lock_state = yield self.client.get_lock_state()
+        self.unsaved = yield self.client.check_unsaved_changes()
+        self._on_change()
+        yield self.layouts()
+        yield self.keymap()
+        self.ready = True
+        self._on_change()
+
+    def _load(self, key: str, fetch: Callable[[], Task[Any]]) -> Future[Any]:
+        if key in self._cache:
+            return _done(self._cache[key])
+        task = self._tasks.get(key)
+        if task is None or task.done():
+            task = spawn(self._fill(key, fetch))
+            self._tasks[key] = task
+        return task
+
+    def _fill(self, key: str, fetch: Callable[[], Task[Any]]) -> Task[Any]:
+        value = yield from fetch()
+        self._cache[key] = value
+        return value
+
+    def _invalidate(self, key: str) -> None:
+        self._cache.pop(key, None)
+        self._tasks.pop(key, None)
+
+    def _fetch_layouts(self) -> Task[m.PhysicalLayouts]:
+        layouts = yield self.client.get_physical_layouts()
+        return layouts
+
+    def _fetch_keymap(self) -> Task[m.Keymap]:
+        keymap = yield self.client.get_keymap()
+        return keymap
+
+    def _fetch_behaviors(self) -> Task[dict[int, m.GetBehaviorDetailsResponse]]:
+        ids = yield self.client.list_all_behaviors()
+        details: dict[int, m.GetBehaviorDetailsResponse] = {}
+        for behavior_id in ids:
+            details[behavior_id] = yield self.client.get_behavior_details(behavior_id)
+        return details
+
+    def _check_unsaved(self) -> Task[bool]:
+        yield from self._refresh_unsaved()
+        return self.unsaved
+
+    def _refresh_unsaved(self) -> Task[None]:
+        self.unsaved = yield self.client.check_unsaved_changes()
+        self._on_change()
+
+    def _write(self, make: Callable[[], Future[T]], *, keymap_changed: bool = True) -> Future[T]:
+        def run() -> Task[T]:
+            result = yield make()
+            if keymap_changed:
+                self._invalidate("keymap")
+                yield self.keymap()
+            yield from self._refresh_unsaved()
+            return result
+
+        return spawn(run())
+
+    def _snapshot(self) -> Task[Snapshot]:
+        layouts = yield self.layouts()
+        keymap = yield self.keymap()
+        behaviors = yield self.behaviors()
+        return Snapshot(
+            device_name=self.device_name,
+            serial=self.serial or b"",
+            lock_state=self.lock_state,
+            unsaved=self.unsaved,
+            layouts=layouts,
+            keymap=keymap,
+            behaviors=behaviors,
+        )
+
+    def _set_lock_state(self, state: m.LockState) -> None:
+        self.lock_state = state
+        self._on_change()
+
+    def _set_unsaved(self, unsaved: bool) -> None:
+        self.unsaved = unsaved
+        self._on_change()
+
+
+class DeviceManager:
+    """Uses one keyboard at a time. A second keyboard waits until the first one leaves."""
+
+    def __init__(
+        self, scheduler: Scheduler, on_change: Callable[[], None], timeout: float = DEFAULT_TIMEOUT
+    ) -> None:
+        self._scheduler = scheduler
+        self._on_change = on_change
+        self._timeout = timeout
+        self._links: list[KeyboardLink] = []
+        self._active: KeyboardLink | None = None
+        self.session: DeviceSession | None = None
+
+    @property
+    def active_link(self) -> KeyboardLink | None:
+        return self._active
+
+    def link_up(self, link: KeyboardLink) -> None:
+        self._links.append(link)
+        if self._active is None:
+            self._activate(link)
+        else:
+            log.info("keyboard %s is connected but not used; %s is active", link.address, self._active.address)
+
+    def link_down(self, link: KeyboardLink) -> None:
+        if link in self._links:
+            self._links.remove(link)
+        if link is not self._active:
+            return
+        self._deactivate()
+        if self._links:
+            self._activate(self._links[0])
+        else:
+            self._on_change()
+
+    def battery_changed(self, link: KeyboardLink, percent: int | None) -> None:
+        if link is self._active:
+            self._on_change()
+
+    def _activate(self, link: KeyboardLink) -> None:
+        session = DeviceSession(
+            link, self._scheduler, address=link.address, on_change=self._on_change, timeout=self._timeout
+        )
+        link.on_value = session.feed
+        self._active = link
+        self.session = session
+        session.start()
+        self._on_change()
+
+    def _deactivate(self) -> None:
+        if self.session is not None:
+            self.session.close()
+        if self._active is not None:
+            self._active.on_value = None
+        self._active = None
+        self.session = None

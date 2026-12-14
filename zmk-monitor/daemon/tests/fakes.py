@@ -1,0 +1,243 @@
+"""Test doubles: a manual scheduler and a fake keyboard that speaks the Studio wire format.
+
+FakeKeyboard is a link (it has address, battery, on_value and send), so it can be
+passed to DeviceSession or DeviceManager. Responses wait in a queue until pump()
+runs. Nothing is delivered re-entrantly inside send().
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from zmkmon import messages as m
+from zmkmon.framing import FrameDecoder, encode_frame
+from zmkmon.proto import decode, encode
+
+
+class FakeScheduler:
+    def __init__(self) -> None:
+        self._timers: list[_Timer] = []
+
+    def call_later(self, delay: float, fn: Callable[[], None]) -> Callable[[], None]:
+        timer = _Timer(delay, fn)
+        self._timers.append(timer)
+        return timer.cancel
+
+    def live_delays(self) -> list[float]:
+        return [t.delay for t in self._timers if t.live]
+
+    def fire_all(self) -> None:
+        """Run every live timer once. This is the time passing with no answer."""
+        for timer in list(self._timers):
+            if timer.live:
+                timer.live = False
+                timer.fn()
+
+
+@dataclass(eq=False)
+class _Timer:
+    delay: float
+    fn: Callable[[], None]
+    live: bool = True
+
+    def cancel(self) -> None:
+        self.live = False
+
+
+def _binding_rows(count: int, seed: int) -> list[m.BehaviorBinding]:
+    return [m.BehaviorBinding(behavior_id=1, param1=seed + i, param2=0) for i in range(count)]
+
+
+def _key_press() -> m.GetBehaviorDetailsResponse:
+    return m.GetBehaviorDetailsResponse(
+        id=1,
+        display_name="Key Press",
+        metadata=[
+            m.BehaviorBindingParametersSet(
+                param1=[
+                    m.BehaviorParameterValueDescription(
+                        name="Usage",
+                        hid_usage=m.BehaviorParameterHidUsage(keyboard_max=0xE7, consumer_max=0x2AC),
+                    )
+                ],
+            )
+        ],
+    )
+
+
+def _momentary_layer() -> m.GetBehaviorDetailsResponse:
+    return m.GetBehaviorDetailsResponse(
+        id=2,
+        display_name="Momentary Layer",
+        metadata=[
+            m.BehaviorBindingParametersSet(
+                param1=[
+                    m.BehaviorParameterValueDescription(
+                        name="Layer", layer_id=m.BehaviorParameterLayerId()
+                    )
+                ],
+                param2=[
+                    m.BehaviorParameterValueDescription(
+                        name="Timeout",
+                        range=m.BehaviorParameterValueDescriptionRange(min=0, max=1000),
+                    ),
+                    m.BehaviorParameterValueDescription(name="Unused", nil=m.BehaviorParameterNil()),
+                    m.BehaviorParameterValueDescription(name="Mode", constant=1),
+                ],
+            )
+        ],
+    )
+
+
+class FakeKeyboard:
+    def __init__(self, *, address: str = "EA:C8:C7:1D:29:35") -> None:
+        self.address = address
+        self.battery: int | None = 43
+        self.on_value: Callable[[bytes], None] | None = None
+        self.name = "Sofle"
+        self.serial = bytes([1, 2, 3])
+        self.locked = False
+        self.unsaved = False
+        self.keymap = m.Keymap(
+            layers=[
+                m.Layer(id=0, name="default", bindings=_binding_rows(6, 4)),
+                m.Layer(id=1, name="lower", bindings=_binding_rows(3, 10)),
+                m.Layer(id=2, name="raise", bindings=_binding_rows(2, 20)),
+                m.Layer(id=3, name="adjust", bindings=_binding_rows(1, 30)),
+            ],
+            available_layers=8,
+            max_layer_name_length=20,
+        )
+        self.layouts = m.PhysicalLayouts(
+            active_layout_index=0,
+            layouts=[
+                m.PhysicalLayout(
+                    name="Sofle",
+                    keys=[
+                        m.KeyPhysicalAttrs(width=100, height=100, x=0, y=0),
+                        m.KeyPhysicalAttrs(width=100, height=100, x=100, y=0, r=-450, rx=10, ry=20),
+                    ],
+                )
+            ],
+        )
+        self.behaviors = {1: _key_press(), 2: _momentary_layer()}
+        self.requests: list[m.StudioRequest] = []
+        self._decoder = FrameDecoder()
+        self._queue: list[bytes] = []
+
+    def send(self, data: bytes) -> None:
+        for payload in self._decoder.feed(data):
+            request = decode(m.StudioRequest, payload)
+            self.requests.append(request)
+            self._queue.append(encode_frame(encode(self._answer(request))))
+
+    def pump(self) -> None:
+        """Deliver every queued frame to on_value, including frames queued meanwhile."""
+        while self._queue:
+            chunk = self._queue.pop(0)
+            if self.on_value is not None:
+                self.on_value(chunk)
+
+    def notify(self, notification: m.StudioNotification) -> None:
+        self._queue.append(encode_frame(encode(m.StudioResponse(notification=notification))))
+
+    def count(self, subsystem: str, field: str) -> int:
+        total = 0
+        for request in self.requests:
+            part = getattr(request, subsystem)
+            if part is not None and getattr(part, field) not in (None, False):
+                total += 1
+        return total
+
+    # --- answers -------------------------------------------------------------
+
+    def _answer(self, req: m.StudioRequest) -> m.StudioResponse:
+        rid = req.request_id
+        if req.core is not None:
+            return self._core(rid, req.core)
+        if req.behaviors is not None:
+            return self._behaviors(rid, req.behaviors)
+        if req.keymap is not None:
+            return self._keymap(rid, req.keymap)
+        raise AssertionError("request without a subsystem")
+
+    def _core(self, rid: int, req: m.CoreRequest) -> m.StudioResponse:
+        if req.get_device_info:
+            info = m.GetDeviceInfoResponse(name=self.name, serial_number=self.serial)
+            return _reply(rid, core=m.CoreResponse(get_device_info=info))
+        if req.get_lock_state:
+            state = m.LockState.LOCKED if self.locked else m.LockState.UNLOCKED
+            return _reply(rid, core=m.CoreResponse(get_lock_state=state))
+        raise AssertionError(f"core request not faked: {req}")
+
+    def _behaviors(self, rid: int, req: m.BehaviorsRequest) -> m.StudioResponse:
+        if req.list_all_behaviors:
+            ids = m.ListAllBehaviorsResponse(behaviors=sorted(self.behaviors))
+            return _reply(rid, behaviors=m.BehaviorsResponse(list_all_behaviors=ids))
+        if req.get_behavior_details is not None:
+            detail = self.behaviors[req.get_behavior_details.behavior_id]
+            return _reply(rid, behaviors=m.BehaviorsResponse(get_behavior_details=detail))
+        raise AssertionError(f"behaviors request not faked: {req}")
+
+    def _keymap(self, rid: int, req: m.KeymapRequest) -> m.StudioResponse:
+        if req.get_keymap:
+            return _reply(rid, keymap=m.KeymapResponse(get_keymap=self.keymap))
+        if req.get_physical_layouts:
+            return _reply(rid, keymap=m.KeymapResponse(get_physical_layouts=self.layouts))
+        if req.check_unsaved_changes:
+            return _reply(rid, keymap=m.KeymapResponse(check_unsaved_changes=self.unsaved))
+        if req.save_changes:
+            self.unsaved = False
+            return _reply(rid, keymap=m.KeymapResponse(save_changes=m.SaveChangesResponse(ok=True)))
+        if req.discard_changes:
+            self.unsaved = False
+            return _reply(rid, keymap=m.KeymapResponse(discard_changes=True))
+        if req.set_layer_binding is not None:
+            if self.locked:
+                return _meta_error(rid, m.ErrorCondition.UNLOCK_REQUIRED)
+            change = req.set_layer_binding
+            layer = self._layer(change.layer_id)
+            layer.bindings[change.key_position] = change.binding
+            self.unsaved = True
+            result = m.KeymapResponse(set_layer_binding=m.SetLayerBindingResult.OK)
+            return _reply(rid, keymap=result)
+        if req.set_layer_props is not None:
+            if self.locked:
+                return _meta_error(rid, m.ErrorCondition.UNLOCK_REQUIRED)
+            change = req.set_layer_props
+            self._layer(change.layer_id).name = change.name
+            self.unsaved = True
+            return _reply(rid, keymap=m.KeymapResponse(set_layer_props=m.SetLayerPropsResult.OK))
+        if req.add_layer is not None:
+            layer = m.Layer(id=len(self.keymap.layers), name="", bindings=[])
+            self.keymap.layers.append(layer)
+            details = m.AddLayerResponseDetails(index=len(self.keymap.layers) - 1, layer=layer)
+            return _reply(rid, keymap=m.KeymapResponse(add_layer=m.AddLayerResponse(ok=details)))
+        if req.remove_layer is not None:
+            del self.keymap.layers[req.remove_layer.layer_index]
+            ok = m.RemoveLayerResponse(ok=m.RemoveLayerOk())
+            return _reply(rid, keymap=m.KeymapResponse(remove_layer=ok))
+        raise AssertionError(f"keymap request not faked: {req}")
+
+    def _layer(self, layer_id: int) -> m.Layer:
+        for layer in self.keymap.layers:
+            if layer.id == layer_id:
+                return layer
+        raise AssertionError(f"no layer {layer_id}")
+
+
+def _reply(rid: int, **part: Any) -> m.StudioResponse:
+    return m.StudioResponse(request_response=m.RequestResponse(request_id=rid, **part))
+
+
+def _meta_error(rid: int, condition: m.ErrorCondition) -> m.StudioResponse:
+    meta = m.MetaResponse(simple_error=condition)
+    return m.StudioResponse(request_response=m.RequestResponse(request_id=rid, meta=meta))
+
+
+def settle(keyboard: FakeKeyboard, future: Any) -> Any:
+    """Deliver queued frames, then return the future's result (or raise its error)."""
+    keyboard.pump()
+    if not future.done():
+        raise AssertionError("request did not finish after pump()")
+    return future.result()
