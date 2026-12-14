@@ -11,6 +11,7 @@ from zmkmon.kwin import (
     SCRIPT_NAME,
     SCRIPTING_IFACE,
     SCRIPTING_PATH,
+    DBusKWin,
     FocusScript,
     ScriptError,
 )
@@ -44,7 +45,8 @@ class FakeKWin:
             return self.script_id
         return None
 
-    def call(self, path: str, iface: str, method: str, *args: Any) -> Future[Any]:
+    def call(self, path: str, iface: str, method: str, signature: str, *args: Any) -> Future[Any]:
+        assert len(signature) == len(args), (method, signature, args)
         self.calls.append((path, iface, method, args))
         if self.down:
             raise ConnectionError("org.kde.KWin is not on the bus")
@@ -55,7 +57,8 @@ class FakeKWin:
             future.set_exception(exc)
         return future
 
-    def call_now(self, path: str, iface: str, method: str, *args: Any) -> Any:
+    def call_now(self, path: str, iface: str, method: str, signature: str, *args: Any) -> Any:
+        assert len(signature) == len(args), (method, signature, args)
         self.calls.append((path, iface, method, args))
         if self.down:
             raise ConnectionError("org.kde.KWin is not on the bus")
@@ -153,3 +156,35 @@ class FocusContractTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordingBus:
+    """Stands in for dbus.SessionBus: records the raw calls, answers loadScript with 7."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str, str, str, tuple[Any, ...]]] = []
+
+    def call_async(self, service: str, path: str, iface: str, method: str, signature: str,
+                   args: tuple[Any, ...], reply_handler: Any, error_handler: Any, **_: Any) -> None:
+        self.calls.append((service, path, iface, method, signature, tuple(args)))
+        reply_handler(*((7,) if method == "loadScript" else (False,) if method == "isScriptLoaded" else ()))
+
+    def call_blocking(self, service: str, path: str, iface: str, method: str, signature: str,
+                      args: tuple[Any, ...], **_: Any) -> Any:
+        self.calls.append((service, path, iface, method, signature, tuple(args)))
+        return True
+
+
+class DBusKWinTest(unittest.TestCase):
+    """KWin overloads loadScript (s) and (ss): every call must carry its own signature."""
+
+    def test_every_call_sends_an_explicit_signature(self) -> None:
+        bus = RecordingBus()
+        script = FocusScript(DBusKWin(bus))  # type: ignore[arg-type]
+        script.load().result(timeout=1)
+        script.unload_now()
+        sent = {(method, signature) for _, _, _, method, signature, _ in bus.calls}
+        self.assertEqual(sent, {("isScriptLoaded", "s"), ("loadScript", "ss"), ("run", ""),
+                                ("unloadScript", "s")})
+        for _, _, _, _, signature, args in bus.calls:
+            self.assertEqual(len(signature), len(args))

@@ -35,10 +35,12 @@ class ScriptError(Exception):
 
 
 class KWinCalls(Protocol):
-    def call(self, path: str, iface: str, method: str, *args: Any) -> Future[Any]:
+    # Each call names its D-Bus signature: KWin overloads methods (loadScript(s), loadScript(ss)),
+    # so a signature taken from introspection can pick the wrong overload.
+    def call(self, path: str, iface: str, method: str, signature: str, *args: Any) -> Future[Any]:
         """Asynchronous method call. The future gets the reply value (None for no value)."""
 
-    def call_now(self, path: str, iface: str, method: str, *args: Any) -> Any:
+    def call_now(self, path: str, iface: str, method: str, signature: str, *args: Any) -> Any:
         """Synchronous method call. Used only at exit."""
 
 
@@ -53,22 +55,22 @@ class FocusScript:
 
     def unload_now(self) -> None:
         try:
-            self._calls.call_now(SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", SCRIPT_NAME)
+            self._calls.call_now(SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", "s", SCRIPT_NAME)
         except Exception as exc:
             log.warning("KWin focus script was not unloaded: %s", exc)
         self.script_id = None
 
     def _load(self) -> Task[None]:
-        loaded = yield self._calls.call(SCRIPTING_PATH, SCRIPTING_IFACE, "isScriptLoaded", SCRIPT_NAME)
+        loaded = yield self._calls.call(SCRIPTING_PATH, SCRIPTING_IFACE, "isScriptLoaded", "s", SCRIPT_NAME)
         if loaded:
-            yield self._calls.call(SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", SCRIPT_NAME)
+            yield self._calls.call(SCRIPTING_PATH, SCRIPTING_IFACE, "unloadScript", "s", SCRIPT_NAME)
         script_id = yield self._calls.call(
-            SCRIPTING_PATH, SCRIPTING_IFACE, "loadScript", str(self._script), SCRIPT_NAME
+            SCRIPTING_PATH, SCRIPTING_IFACE, "loadScript", "ss", str(self._script), SCRIPT_NAME
         )
         script_id = int(script_id)
         if script_id < 0:
             raise ScriptError(f"KWin did not load {self._script}")
-        yield self._calls.call(f"{SCRIPTING_PATH}/Script{script_id}", SCRIPT_IFACE, "run")
+        yield self._calls.call(f"{SCRIPTING_PATH}/Script{script_id}", SCRIPT_IFACE, "run", "")
         self.script_id = script_id
         log.info("KWin focus script %s runs as script %d", SCRIPT_NAME, script_id)
 
@@ -79,7 +81,7 @@ class DBusKWin:
     def __init__(self, bus: dbus.Bus) -> None:
         self._bus = bus
 
-    def call(self, path: str, iface: str, method: str, *args: Any) -> Future[Any]:
+    def call(self, path: str, iface: str, method: str, signature: str, *args: Any) -> Future[Any]:
         future: Future[Any] = Future()
 
         def done(*values: Any) -> None:
@@ -88,14 +90,10 @@ class DBusKWin:
         def failed(exc: Exception) -> None:
             future.set_exception(exc)
 
-        proxy = self._proxy(path, iface)
-        getattr(proxy, method)(*args, reply_handler=done, error_handler=failed)
+        self._bus.call_async(KWIN_SERVICE, path, iface, method, signature, args, done, failed)
         return future
 
-    def call_now(self, path: str, iface: str, method: str, *args: Any) -> Any:
-        proxy = self._proxy(path, iface)
-        return getattr(proxy, method)(*args, timeout=UNLOAD_TIMEOUT)
-
-    def _proxy(self, path: str, iface: str) -> dbus.Interface:
-        return dbus.Interface(self._bus.get_object(KWIN_SERVICE, path), iface)
-
+    def call_now(self, path: str, iface: str, method: str, signature: str, *args: Any) -> Any:
+        return self._bus.call_blocking(
+            KWIN_SERVICE, path, iface, method, signature, args, timeout=UNLOAD_TIMEOUT
+        )
