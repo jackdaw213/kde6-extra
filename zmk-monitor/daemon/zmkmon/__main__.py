@@ -6,7 +6,8 @@
   python3 -m zmkmon export-keymap --backup B --repo-keymap K [--out P]
                               write the live keymap as ZMK keymap text, from a backup file
 
-dump and backup only send read requests to the keyboard. export-keymap reads two files only.
+dump and backup only send read requests to the keyboard. They refuse to run while the
+service runs: the keyboard link takes one Studio client at a time. export-keymap reads two files only.
 """
 
 import argparse
@@ -25,14 +26,27 @@ from gi.repository import GLib
 
 from . import keymap_export, views
 from .bluez import BlueZMonitor
-from .service import GLibScheduler, run_service
+from .service import BUS_NAME, GLibScheduler, run_service
 from .session import DeviceManager, Snapshot
 
 log = logging.getLogger("zmkmon")
 
 
+class ServiceOwnsLink(RuntimeError):
+    """The running service is the keyboard's Studio client; a second client mixes up the answers."""
+
+
+def service_is_running() -> bool:
+    return bool(dbus.SessionBus().name_has_owner(BUS_NAME))
+
+
 def snapshot_keyboard(timeout: float) -> Snapshot:
     """Connect, wait for the setup, load all data, return. Raises on timeout or error."""
+    if service_is_running():
+        raise ServiceOwnsLink(
+            f"{BUS_NAME} is running and owns the keyboard link. Use the editor's Backup button, "
+            "or stop the service first: systemctl --user stop zmk-monitor"
+        )
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     system_bus = dbus.SystemBus()
     loop = GLib.MainLoop()
