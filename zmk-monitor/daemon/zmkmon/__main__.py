@@ -3,8 +3,10 @@
   python3 -m zmkmon            run the D-Bus service (same as "serve")
   python3 -m zmkmon dump      print a JSON summary of the keyboard, then exit
   python3 -m zmkmon backup P   write a full JSON backup to path P, then exit
+  python3 -m zmkmon export-keymap --backup B --repo-keymap K [--out P]
+                              write the live keymap as ZMK keymap text, from a backup file
 
-dump and backup only send read requests to the keyboard.
+dump and backup only send read requests to the keyboard. export-keymap reads two files only.
 """
 
 import argparse
@@ -14,13 +16,14 @@ import sys
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any
 
 import dbus
 import dbus.mainloop.glib
 from gi.repository import GLib
 
-from . import views
+from . import keymap_export, views
 from .bluez import BlueZMonitor
 from .service import GLibScheduler, run_service
 from .session import DeviceManager, Snapshot
@@ -68,6 +71,19 @@ def snapshot_keyboard(timeout: float) -> Snapshot:
     return outcome["snapshot"]
 
 
+def export_keymap_command(backup_path: str, repo_path: str, out_path: str | None) -> int:
+    """Write the repo keymap with the live bindings. Reads the backup and the repo file only."""
+    backup = keymap_export.load_backup(backup_path)
+    repo_text = Path(repo_path).read_text(encoding="utf-8")
+    text = keymap_export.export_keymap(backup, repo_text)
+    if out_path is None:
+        sys.stdout.write(text)
+    else:
+        Path(out_path).write_text(text, encoding="utf-8")
+        print(f"wrote {out_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zmkmon", description="ZMK keyboard monitor daemon")
     commands = parser.add_subparsers(dest="command")
@@ -75,6 +91,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     dump = commands.add_parser("dump", help="print a JSON summary of the keyboard, then exit")
     backup = commands.add_parser("backup", help="write a full JSON backup, then exit")
     backup.add_argument("path", help="output file")
+    export = commands.add_parser("export-keymap", help="write the live keymap as ZMK keymap text, then exit")
+    export.add_argument("--backup", required=True, help="backup JSON from the backup command")
+    export.add_argument("--repo-keymap", required=True, help="the repo keymap file (read only)")
+    export.add_argument("--out", help="write to this file instead of stdout")
     for sub in (dump, backup):
         sub.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for the keyboard")
     args = parser.parse_args(argv)
@@ -85,6 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if command == "serve":
             return run_service()
+        if command == "export-keymap":
+            return export_keymap_command(args.backup, args.repo_keymap, args.out)
         snapshot = snapshot_keyboard(args.timeout)
         if command == "dump":
             print(json.dumps(views.dump_summary(snapshot), indent=2))

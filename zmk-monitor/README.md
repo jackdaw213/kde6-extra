@@ -13,6 +13,8 @@ ZMK Studio app. Design and phases: [PLAN.md](PLAN.md).
 - `bluez.py`: finds connected keyboards by the Studio service UUID; wraps the GATT characteristic.
 - `session.py`: one keyboard session with cached device data; writes refresh the cache.
 - `state.py`: state JSON and the `WaitState` long-poll waiters.
+- `hid.py`: HID usage names (keyboard page 0x07, consumer page 0x0C) and the modifier wrappers; encode, decode, labels.
+- `keymap_export.py`: live keymap (from a backup file) to ZMK keymap text, based on the repo's `sofle.keymap`.
 - `service.py`: the D-Bus service. `views.py`: JSON shapes. `__main__.py`: command line.
 
 ## Run
@@ -23,7 +25,13 @@ Run from `daemon/`:
 python3 -m zmkmon                       # serve the D-Bus API (session bus)
 python3 -m zmkmon dump                  # JSON summary of the keyboard, then exit
 python3 -m zmkmon backup FILE.json      # full JSON backup (layouts, keymap, behaviors), then exit
+python3 -m zmkmon export-keymap --backup FILE.json --repo-keymap sofle.keymap [--out OUT]
+                                       # ZMK keymap text from a backup; reads two files, no keyboard
 ```
+
+`export-keymap` writes the repo keymap with the live bindings and layer names. Comments, defines,
+behaviors and the other nodes stay as they are. A binding that cannot be written (unknown behavior
+or parameter) stops the export with the layer, key and behavior. Nothing is guessed.
 
 `dump` and `backup` send read requests only. Logs go to stderr.
 
