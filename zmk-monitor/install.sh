@@ -29,6 +29,8 @@ render_unit() {
     cat <<EOF
 [Unit]
 Description=ZMK keyboard monitor daemon (zmk-monitor)
+PartOf=graphical-session.target
+After=graphical-session.target
 
 [Service]
 Type=simple
@@ -38,7 +40,7 @@ Restart=on-failure
 RestartSec=5
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 EOF
 }
 
@@ -51,7 +53,7 @@ if [ ! -f "$unit_path" ] || [ "$(cat "$unit_path")" != "$new_unit" ]; then
 fi
 
 systemctl --user daemon-reload
-systemctl --user enable "$service"
+systemctl --user reenable "$service"
 systemctl --user restart "$service"
 echo "service $service: enabled and running"
 
