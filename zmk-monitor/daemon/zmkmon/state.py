@@ -17,8 +17,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import config
+from .games import Focus
+from .hostlink import HostState
 from .messages import Layer, LockState
-from .session import DeviceManager
+from .policy import Inputs
+from .session import DeviceManager, KeyboardLink
 from .studio import Scheduler
 
 log = logging.getLogger(__name__)
@@ -91,36 +94,88 @@ def _reply(reply: Callable[[str], None], text: str) -> None:
         log.exception("WaitState reply failed")
 
 
-def state_body(devices: DeviceManager, settings: config.Settings) -> dict[str, Any]:
+def known_layers(devices: DeviceManager) -> list[Layer]:
+    """Layers of the keymap cache of the active connection. Empty until the keymap is read."""
+    session = devices.session
+    keymap = session.known_keymap() if session is not None else None
+    return keymap.layers if keymap is not None else []
+
+
+def state_body(devices: DeviceManager, settings: config.Settings, focus: Focus | None = None) -> dict[str, Any]:
     """The state JSON without seq. StateBoard adds the seq.
 
-    layers come from the keymap cache of the active connection; they stay empty until it is read.
+    With a hostlink feed, battery and layer come from it. Without one (old firmware),
+    the central battery comes from BlueZ Battery1, the peripheral battery is null and layer is null.
     """
     session = devices.session
     link = devices.active_link
+    feed = devices.hostlink_feed()
+    layers = known_layers(devices)
     device = None
-    keymap = None
     if session is not None:
         device = {
             "name": session.device_name,
             "address": session.address,
             "locked": _locked(session.lock_state),
         }
-        keymap = session.known_keymap()
-    layers = keymap.layers if keymap is not None else []
+    game_layer = config.effective_game_layer(settings, layers)
     return {
         "connected": link is not None,
         "device": device,
-        "battery": {"central": link.battery if link is not None else None, "peripheral": None},
-        "layer": None,
+        "battery": _battery(link, feed),
+        "layer": _layer(feed, layers),
         "layers": [layer_entry(index, layer) for index, layer in enumerate(layers)],
         "unsaved": session.unsaved if session is not None else False,
         "autoGame": {
+            "available": devices.hostlink_up,
             "enabled": settings.auto_game_enabled,
-            "active": False,
-            "gameLayer": config.effective_game_layer(settings, layers),
+            "active": feed is not None and game_layer is not None and game_layer in feed.active_ids,
+            "gameLayer": game_layer,
         },
-        "focus": None,
+        "focus": focus_entry(focus),
+    }
+
+
+def auto_game_inputs(devices: DeviceManager, settings: config.Settings, focus: Focus | None) -> Inputs:
+    """The inputs of the auto game layer policy, from the same data as state_body."""
+    feed = devices.hostlink_feed()
+    return Inputs(
+        focus_game=focus is not None and focus.game.is_game,
+        enabled=settings.auto_game_enabled,
+        game_layer=config.effective_game_layer(settings, known_layers(devices)),
+        connected=devices.active_link is not None,
+        hostlink=devices.hostlink_up,
+        active_ids=feed.active_ids if feed is not None else None,
+    )
+
+
+def focus_entry(focus: Focus | None) -> dict[str, Any] | None:
+    if focus is None:
+        return None
+    return {
+        "class": focus.resource_class,
+        "isGame": focus.game.is_game,
+        "kind": focus.game.kind,
+        "reason": focus.game.reason,
+    }
+
+
+def _battery(link: KeyboardLink | None, feed: HostState | None) -> dict[str, Any]:
+    if feed is not None:
+        return {"central": feed.central, "peripheral": feed.peripheral}
+    return {"central": link.battery if link is not None else None, "peripheral": None}
+
+
+def _layer(feed: HostState | None, layers: list[Layer]) -> dict[str, Any] | None:
+    if feed is None:
+        return None
+    index = feed.layer_index
+    known = layers[index] if index < len(layers) else None
+    return {
+        "index": index,
+        "id": known.id if known is not None else None,
+        "name": known.name if known is not None else None,
+        "activeIds": sorted(feed.active_ids),
     }
 
 

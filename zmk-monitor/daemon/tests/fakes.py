@@ -5,8 +5,8 @@ passed to DeviceSession or DeviceManager. Responses wait in a queue until pump()
 runs. Nothing is delivered re-entrantly inside send().
 """
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from zmkmon import messages as m
@@ -89,11 +89,86 @@ def _momentary_layer() -> m.GetBehaviorDetailsResponse:
     )
 
 
+def state_bytes(*, layer_index: int = 0, active_mask: int = 1, central: int = 43, peripheral: int = 40) -> bytes:
+    """A STATE value of the hostlink feed, built from the firmware layout (version 1)."""
+    return bytes([1, layer_index, *active_mask.to_bytes(4, "little"), central, peripheral])
+
+
+class FakeHostlink:
+    """The hostlink feed of a fake keyboard. start() delivers the first STATE, like the BlueZ ReadValue."""
+
+    def __init__(self, first_state: bytes | None = None, *, fail: bool = False) -> None:
+        self.up = False
+        self.on_state: Callable[[bytes], None] | None = None
+        self.first_state = first_state
+        self.fail = fail
+        self.writes: list[bytes] = []
+
+    def start(
+        self,
+        on_started: Callable[["FakeHostlink"], None],
+        on_failed: Callable[["FakeHostlink"], None],
+    ) -> None:
+        if self.fail:
+            on_failed(self)
+            return
+        if self.first_state is not None:
+            self.push(self.first_state)
+        self.up = True
+        on_started(self)
+
+    def push(self, value: bytes) -> None:
+        """A notification (or the first read) with this STATE value."""
+        if self.on_state is not None:
+            self.on_state(value)
+
+    def write_command(self, data: bytes) -> None:
+        self.writes.append(data)
+
+
+@dataclass
+class FakeProcess:
+    pid: int
+    ppid: int = 1
+    comm: str = ""
+    argv: list[str] = field(default_factory=list)
+    environ: dict[str, str] = field(default_factory=dict)
+    readable: bool = True
+
+
+class FakeProc:
+    """A fake /proc. A pid that is not in the tree, or marked unreadable, raises OSError."""
+
+    def __init__(self, processes: list[FakeProcess]) -> None:
+        self._processes = {process.pid: process for process in processes}
+
+    def _get(self, pid: int) -> FakeProcess:
+        process = self._processes.get(pid)
+        if process is None:
+            raise FileNotFoundError(f"/proc/{pid} does not exist")
+        if not process.readable:
+            raise PermissionError(f"/proc/{pid} is not readable")
+        return process
+
+    def environ(self, pid: int) -> Mapping[str, str]:
+        return dict(self._get(pid).environ)
+
+    def comm(self, pid: int) -> str:
+        return self._get(pid).comm
+
+    def cmdline(self, pid: int) -> list[str]:
+        return list(self._get(pid).argv)
+
+    def ppid(self, pid: int) -> int:
+        return self._get(pid).ppid
+
+
 class FakeKeyboard:
     def __init__(self, *, address: str = "EA:C8:C7:1D:29:35") -> None:
         self.address = address
         self.battery: int | None = 43
         self.on_value: Callable[[bytes], None] | None = None
+        self.hostlink: FakeHostlink | None = None  # None: firmware without the feed
         self.name = "Sofle"
         self.serial = bytes([1, 2, 3])
         self.locked = False

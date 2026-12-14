@@ -33,7 +33,8 @@ class StateBodyTest(unittest.TestCase):
         self.assertIsNone(body["device"])
         self.assertEqual(body["layers"], [])
         self.assertEqual(
-            body["autoGame"], {"enabled": True, "active": False, "gameLayer": None}
+            body["autoGame"],
+            {"available": False, "enabled": True, "active": False, "gameLayer": None},
         )
         json.dumps(body)
 
@@ -54,7 +55,10 @@ class StateBodyTest(unittest.TestCase):
     def test_chosen_game_layer_and_switch_come_from_the_settings(self) -> None:
         self.connect()
         body = state_body(self.devices, Settings(auto_game_enabled=False, game_layer_id=1))
-        self.assertEqual(body["autoGame"], {"enabled": False, "active": False, "gameLayer": 1})
+        self.assertEqual(
+            body["autoGame"],
+            {"available": False, "enabled": False, "active": False, "gameLayer": 1},
+        )
 
     def test_layers_follow_keymap_changes_of_the_session(self) -> None:
         self.connect()

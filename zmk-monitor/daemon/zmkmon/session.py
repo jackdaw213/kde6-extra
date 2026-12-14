@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
 from . import messages as m
+from .hostlink import HostlinkError, HostState, encode_command, parse_state
 from .studio import DEFAULT_TIMEOUT, ConnectionLost, Scheduler, StudioClient, Transport
 
 log = logging.getLogger(__name__)
@@ -87,14 +88,38 @@ class Snapshot:
     behaviors: dict[int, m.GetBehaviorDetailsResponse]
 
 
+class HostlinkChannel(Protocol):
+    """The hostlink feed of a link (bluez.GattHostlink)."""
+
+    up: bool
+    on_state: Callable[[bytes], None] | None
+
+    def start(
+        self,
+        on_started: Callable[["HostlinkChannel"], None],
+        on_failed: Callable[["HostlinkChannel"], None],
+    ) -> None: ...
+
+    def write_command(self, data: bytes) -> None: ...
+
+
 class KeyboardLink(Protocol):
     """What DeviceSession needs from a BlueZ link (bluez.GattLink)."""
 
     address: str
     battery: int | None
     on_value: Callable[[bytes], None] | None
+    hostlink: HostlinkChannel | None
 
     def send(self, data: bytes) -> None: ...
+
+
+class CommandRefused(Exception):
+    """A layer command was not sent. code is the error word of the D-Bus API."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class DeviceSession:
@@ -120,9 +145,22 @@ class DeviceSession:
         self._cache: dict[str, Any] = {}
         self._tasks: dict[str, Future[Any]] = {}
         self._last_keymap: m.Keymap | None = None
+        self.hostlink_state: HostState | None = None
 
     def feed(self, chunk: bytes) -> None:
         self.client.feed(chunk)
+
+    def feed_hostlink(self, value: bytes) -> None:
+        """A STATE value of the hostlink feed. A bad value is logged and ignored."""
+        try:
+            state = parse_state(value)
+        except HostlinkError as exc:
+            log.warning("bad hostlink STATE value %s: %s", value.hex(), exc)
+            return
+        if state == self.hostlink_state:
+            return
+        self.hostlink_state = state
+        self._on_change()
 
     def start(self) -> Future[None]:
         """Load the device info, lock state, layouts and keymap. Behaviors load on demand."""
@@ -312,6 +350,31 @@ class DeviceManager:
         if link is self._active:
             self._on_change()
 
+    @property
+    def hostlink_up(self) -> bool:
+        """True when the active keyboard has a started hostlink feed."""
+        link = self._active
+        return link is not None and link.hostlink is not None and link.hostlink.up
+
+    def hostlink_feed(self) -> HostState | None:
+        """The last STATE of the hostlink feed, or None when the feed is not up."""
+        if self.session is None or not self.hostlink_up:
+            return None
+        return self.session.hostlink_state
+
+    def send_layer_command(self, op: int, layer_id: int) -> None:
+        """Write one layer command to the active keyboard. Raises CommandRefused if it cannot be sent."""
+        link = self._active
+        if link is None:
+            raise CommandRefused("NOT_CONNECTED", "no keyboard is connected")
+        if link.hostlink is None or not link.hostlink.up:
+            raise CommandRefused("NO_HOSTLINK", "the keyboard has no hostlink feed")
+        try:
+            data = encode_command(op, layer_id)
+        except HostlinkError as exc:
+            raise CommandRefused("BAD_ARGUMENT", str(exc)) from exc
+        link.hostlink.write_command(data)
+
     def _activate(self, link: KeyboardLink) -> None:
         session = DeviceSession(
             link, self._scheduler, address=link.address, on_change=self._on_change, timeout=self._timeout
@@ -320,12 +383,30 @@ class DeviceManager:
         self._active = link
         self.session = session
         session.start()
+        self._start_hostlink(link, session)
         self._on_change()
+
+    def _start_hostlink(self, link: KeyboardLink, session: DeviceSession) -> None:
+        hostlink = link.hostlink
+        if hostlink is None:
+            return
+        hostlink.on_state = session.feed_hostlink
+        hostlink.start(self._hostlink_started, self._hostlink_failed)
+
+    def _hostlink_started(self, hostlink: HostlinkChannel) -> None:
+        if self._active is not None and self._active.hostlink is hostlink:
+            self._on_change()
+
+    def _hostlink_failed(self, hostlink: HostlinkChannel) -> None:
+        log.info("the keyboard has no usable hostlink feed; the auto game layer stays off")
 
     def _deactivate(self) -> None:
         if self.session is not None:
             self.session.close()
         if self._active is not None:
             self._active.on_value = None
+            if self._active.hostlink is not None:
+                self._active.hostlink.on_state = None
+                self._active.hostlink.up = False
         self._active = None
         self.session = None

@@ -1,8 +1,8 @@
-"""BlueZ side of zmkmond: finds connected ZMK Studio keyboards on the system bus.
+"""BlueZ side of zmkmond: finds connected ZMK keyboards on the system bus.
 
 The pure parts (ObjectMirror, find_studio_devices, battery_percentage) work on a
-plain dict of BlueZ objects, so tests need no bus. BlueZMonitor and GattLink
-use python-dbus; the GLib main loop must be running.
+plain dict of BlueZ objects, so tests need no bus. BlueZMonitor, GattLink and
+GattHostlink use python-dbus; the GLib main loop must be running.
 """
 
 import logging
@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 import dbus
+
+from .hostlink import HOSTLINK_COMMAND_UUID, HOSTLINK_SERVICE_UUID, HOSTLINK_STATE_UUID
 
 log = logging.getLogger(__name__)
 
@@ -29,11 +31,18 @@ Objects = dict[str, dict[str, dict[str, Any]]]
 
 
 @dataclass(frozen=True)
+class HostlinkPaths:
+    state_path: str
+    command_path: str
+
+
+@dataclass(frozen=True)
 class StudioDevice:
     device_path: str
     char_path: str
     address: str
     battery: int | None
+    hostlink: HostlinkPaths | None = None
 
 
 class ObjectMirror:
@@ -82,26 +91,49 @@ def find_studio_devices(objects: Objects) -> list[StudioDevice]:
         device = objects[path].get(DEVICE_IFACE)
         if device is None or not device.get("Connected") or not device.get("ServicesResolved"):
             continue
-        char_path = _studio_characteristic(objects, path)
-        if char_path is None:
+        studio = _char_paths(objects, path, STUDIO_SERVICE_UUID, (STUDIO_CHAR_UUID,))
+        if studio is None:
             continue
         address = str(device.get("Address", ""))
-        found.append(StudioDevice(path, char_path, address, battery_percentage(objects, path)))
+        hostlink = _hostlink_paths(objects, path)
+        found.append(
+            StudioDevice(path, studio[0], address, battery_percentage(objects, path), hostlink)
+        )
     return found
 
 
-def _studio_characteristic(objects: Objects, device_path: str) -> str | None:
+def _hostlink_paths(objects: Objects, device_path: str) -> HostlinkPaths | None:
+    """The hostlink feed, or None for firmware without it (the service or one characteristic is missing)."""
+    chars = _char_paths(
+        objects, device_path, HOSTLINK_SERVICE_UUID, (HOSTLINK_STATE_UUID, HOSTLINK_COMMAND_UUID)
+    )
+    if chars is None:
+        return None
+    return HostlinkPaths(state_path=chars[0], command_path=chars[1])
+
+
+def _char_paths(
+    objects: Objects, device_path: str, service_uuid: str, char_uuids: tuple[str, ...]
+) -> tuple[str, ...] | None:
+    """Paths of the wanted characteristics (same order as char_uuids) in the first service
+    of the device that has all of them. None when no such service exists."""
     prefix = device_path + "/"
     for service_path in sorted(p for p in objects if p.startswith(prefix)):
         service = objects[service_path].get(SERVICE_IFACE)
-        if service is None or _uuid(service) != STUDIO_SERVICE_UUID:
+        if service is None or _uuid(service) != service_uuid:
             continue
+        found: dict[str, str] = {}
         for char_path in sorted(objects):
             if not char_path.startswith(service_path + "/"):
                 continue
             char = objects[char_path].get(CHAR_IFACE)
-            if char is not None and _uuid(char) == STUDIO_CHAR_UUID:
-                return char_path
+            if char is None:
+                continue
+            uuid = _uuid(char)
+            if uuid in char_uuids and uuid not in found:
+                found[uuid] = char_path
+        if all(uuid in found for uuid in char_uuids):
+            return tuple(found[uuid] for uuid in char_uuids)
     return None
 
 
@@ -109,16 +141,76 @@ def _uuid(props: Mapping[str, Any]) -> str:
     return str(props.get("UUID", "")).lower()
 
 
+class GattHostlink:
+    """The hostlink feed of one keyboard: STATE (read, notify) and COMMAND (write).
+
+    start() reads STATE once, then enables notifications. Values go to on_state.
+    Implements session.HostlinkChannel.
+    """
+
+    def __init__(self, bus: dbus.Bus, paths: HostlinkPaths) -> None:
+        self.state_path = paths.state_path
+        self.command_path = paths.command_path
+        self.up = False
+        self.on_state: Callable[[bytes], None] | None = None
+        self._state = dbus.Interface(bus.get_object(BLUEZ, paths.state_path), CHAR_IFACE)
+        self._command = dbus.Interface(bus.get_object(BLUEZ, paths.command_path), CHAR_IFACE)
+
+    def start(
+        self,
+        on_started: Callable[["GattHostlink"], None],
+        on_failed: Callable[["GattHostlink"], None],
+    ) -> None:
+        """Answers arrive on the GLib loop."""
+
+        def failed(exc: Exception) -> None:
+            log.warning("hostlink feed is not available: %s", exc)
+            on_failed(self)
+
+        def read_done(value: Any) -> None:
+            self.deliver(bytes(value))
+            self._state.StartNotify(
+                reply_handler=lambda: self._notify_started(on_started), error_handler=failed
+            )
+
+        self._state.ReadValue(
+            dbus.Dictionary({}, signature="sv"), reply_handler=read_done, error_handler=failed
+        )
+
+    def _notify_started(self, on_started: Callable[["GattHostlink"], None]) -> None:
+        self.up = True
+        on_started(self)
+
+    def deliver(self, value: bytes) -> None:
+        if self.on_state is not None:
+            self.on_state(value)
+
+    def write_command(self, data: bytes) -> None:
+        self._command.WriteValue(
+            dbus.Array(data, signature="y"),
+            {"type": "request"},
+            reply_handler=lambda: None,
+            error_handler=_log_write_error,
+        )
+
+
 class GattLink:
-    """One Studio characteristic on one keyboard. Implements session.KeyboardLink."""
+    """One keyboard: the Studio characteristic and, when the firmware has it, the hostlink feed.
+
+    Implements session.KeyboardLink.
+    """
 
     def __init__(self, bus: dbus.Bus, device: StudioDevice) -> None:
         self.device_path = device.device_path
         self.char_path = device.char_path
         self.address = device.address
         self.battery = device.battery
+        self.hostlink_paths = device.hostlink
         self.up = False
         self.on_value: Callable[[bytes], None] | None = None
+        self.hostlink: GattHostlink | None = (
+            GattHostlink(bus, device.hostlink) if device.hostlink is not None else None
+        )
         self._char = dbus.Interface(bus.get_object(BLUEZ, device.char_path), CHAR_IFACE)
 
     def start(
@@ -140,9 +232,20 @@ class GattLink:
             error_handler=_log_write_error,
         )
 
-    def deliver(self, value: bytes) -> None:
-        if self.on_value is not None:
-            self.on_value(value)
+    def owns_char(self, char_path: str) -> bool:
+        if char_path == self.char_path:
+            return True
+        return self.hostlink is not None and char_path == self.hostlink.state_path
+
+    def matches(self, device: StudioDevice) -> bool:
+        return device.char_path == self.char_path and device.hostlink == self.hostlink_paths
+
+    def deliver(self, char_path: str, value: bytes) -> None:
+        if char_path == self.char_path:
+            if self.on_value is not None:
+                self.on_value(value)
+        elif self.hostlink is not None and char_path == self.hostlink.state_path:
+            self.hostlink.deliver(value)
 
 
 def _log_write_error(exc: Exception) -> None:
@@ -194,7 +297,7 @@ class BlueZMonitor:
         if interface == CHAR_IFACE and "Value" in changed:
             link = self._link_for_char(path)
             if link is not None:
-                link.deliver(bytes(changed["Value"]))
+                link.deliver(path, bytes(changed["Value"]))
             return
         self._mirror.update(path, interface, changed, invalidated)
         if interface in (DEVICE_IFACE, SERVICE_IFACE, CHAR_IFACE, BATTERY_IFACE):
@@ -202,7 +305,7 @@ class BlueZMonitor:
 
     def _link_for_char(self, char_path: str) -> GattLink | None:
         for link in self._links.values():
-            if link.char_path == char_path:
+            if link.owns_char(char_path):
                 return link
         return None
 
@@ -210,7 +313,7 @@ class BlueZMonitor:
         wanted = {dev.device_path: dev for dev in find_studio_devices(self._mirror.objects)}
         for path, link in list(self._links.items()):
             current = wanted.get(path)
-            if current is not None and current.char_path == link.char_path:
+            if current is not None and link.matches(current):
                 continue
             del self._links[path]
             if link.up:

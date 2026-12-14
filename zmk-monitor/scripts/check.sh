@@ -68,16 +68,20 @@ fi
 
 stage "5. KWin script syntax (kwin/focus.js)"
 if [ ! -f kwin/focus.js ]; then
-    skip "kwin/focus.js does not exist yet"
+    fail "kwin/focus.js is missing"
 elif command -v node >/dev/null 2>&1; then
     if node --check kwin/focus.js; then pass "node --check"; else fail "node --check kwin/focus.js"; fi
 else
     if python3 - <<'PY'
 import sys
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtQml import QJSEngine
 
+# Qt needs an application object. The engine must stay alive while its result is read.
+app = QCoreApplication.instance() or QCoreApplication([])
+engine = QJSEngine()
 source = open("kwin/focus.js", encoding="utf-8").read()
-result = QJSEngine().evaluate("(function () {\n" + source + "\n})")
+result = engine.evaluate("(function () {\n" + source + "\n})")
 if result.isError():
     print(result.toString())
     sys.exit(1)

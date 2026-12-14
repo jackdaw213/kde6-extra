@@ -23,10 +23,10 @@ import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
 
-from . import config, views
+from . import config, games, kwin, policy, views
 from .bluez import BlueZMonitor
-from .session import DeviceManager, DeviceSession
-from .state import WAIT_TIMEOUT, StateBoard, state_body
+from .session import CommandRefused, DeviceManager, DeviceSession, log_failure
+from .state import WAIT_TIMEOUT, StateBoard, auto_game_inputs, state_body
 from .studio import ConnectionLost, Scheduler, StudioError
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,22 @@ def launch_editor(script: Path = EDITOR_SCRIPT, spawn: Callable[..., Any] = subp
         spawn([sys.executable, str(script)], start_new_session=True, stdin=subprocess.DEVNULL)
     except OSError as exc:
         raise MonitorError(f"SPAWN_FAILED: {exc}") from exc
+
+
+def drive_auto_game(
+    auto: policy.AutoGameLayer,
+    devices: DeviceManager,
+    settings: config.Settings,
+    focus: games.Focus | None,
+) -> None:
+    """Run the auto game layer policy and send its commands to the active keyboard."""
+    for command in auto.evaluate(auto_game_inputs(devices, settings, focus)):
+        try:
+            devices.send_layer_command(command.op, command.layer_id)
+        except CommandRefused as exc:
+            log.warning("auto game layer: %s: %s", exc.code, exc)
+            continue
+        log.info("auto game layer: %s layer %d", command.op.name.lower(), command.layer_id)
 
 
 class GLibScheduler:
@@ -112,16 +128,24 @@ def _ok(_: Any) -> str:
 
 class MonitorService(dbus.service.Object):
     def __init__(
-        self, bus_name: dbus.service.BusName, scheduler: Scheduler, config_file: Path | None = None
+        self,
+        bus_name: dbus.service.BusName,
+        scheduler: Scheduler,
+        config_file: Path | None = None,
+        proc: games.ProcReader | None = None,
     ) -> None:
         super().__init__(bus_name, OBJECT_PATH)
         self._config_file = config_file if config_file is not None else config.config_path()
         self.settings = config.load(self._config_file)
+        self.focus: games.Focus | None = None
+        self._proc: games.ProcReader = proc if proc is not None else games.LinuxProc()
+        self._auto = policy.AutoGameLayer()
         self._state = StateBoard(scheduler, on_change=self.StateChanged, wait_timeout=WAIT_TIMEOUT)
         self.devices = DeviceManager(scheduler, on_change=self.publish)
 
     def publish(self) -> None:
-        self._state.update(state_body(self.devices, self.settings))
+        drive_auto_game(self._auto, self.devices, self.settings, self.focus)
+        self._state.update(state_body(self.devices, self.settings, self.focus))
 
     def _with_session(
         self,
@@ -154,6 +178,27 @@ class MonitorService(dbus.service.Object):
     @dbus.service.signal(INTERFACE, signature="s")
     def StateChanged(self, state: str) -> None:
         """Emitted after every change of the state JSON."""
+
+    # --- focus input (kwin/focus.js) and layer commands ----------------------
+
+    @dbus.service.method(INTERFACE, in_signature="isss", out_signature="")
+    def FocusChanged(self, pid: int, resource_class: str, resource_name: str, caption: str) -> None:
+        """Called by kwin/focus.js on each window activation. Only the class is classified.
+
+        resource_name and caption are not kept: window titles can show private text.
+        """
+        info = games.classify(int(pid), str(resource_class), self._proc)
+        self.focus = games.Focus(str(resource_class), info)
+        self.publish()
+
+    @dbus.service.method(INTERFACE, in_signature="uu", out_signature="s")
+    def SetLayer(self, op: int, layer_id: int) -> str:
+        """Send one layer command: 1 activate, 2 deactivate, 3 to-layer. For tests and a later UI."""
+        try:
+            self.devices.send_layer_command(int(op), int(layer_id))
+        except CommandRefused as exc:
+            raise MonitorError(f"{exc.code}: {exc}") from exc
+        return _ok(None)
 
     # --- settings (config.json) and the editor ------------------------------
 
@@ -268,7 +313,7 @@ class MonitorService(dbus.service.Object):
         self._with_session(lambda s: s.discard_changes(), _ok, reply_handler, error_handler)
 
 
-def run_service() -> int:
+def run_service(*, use_kwin: bool = True) -> int:
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     session_bus = dbus.SessionBus()
     system_bus = dbus.SystemBus()
@@ -282,10 +327,17 @@ def run_service() -> int:
     monitor = BlueZMonitor(system_bus, service.devices)
     service.publish()
     monitor.start()
+    focus_script = kwin.FocusScript(kwin.DBusKWin(session_bus)) if use_kwin else None
+    if focus_script is not None:
+        focus_script.load().add_done_callback(log_failure("KWin focus script"))
     for sig in (signal.SIGINT, signal.SIGTERM):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, _quit(loop))
     log.info("serving %s at %s", BUS_NAME, OBJECT_PATH)
-    loop.run()
+    try:
+        loop.run()
+    finally:
+        if focus_script is not None:
+            focus_script.unload_now()
     return 0
 
 

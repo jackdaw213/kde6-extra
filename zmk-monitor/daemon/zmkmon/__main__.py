@@ -1,6 +1,6 @@
 """Command line for zmkmond.
 
-  python3 -m zmkmon            run the D-Bus service (same as "serve")
+  python3 -m zmkmon            run the D-Bus service (same as "serve"); --no-kwin skips the KWin focus script
   python3 -m zmkmon dump      print a JSON summary of the keyboard, then exit
   python3 -m zmkmon backup P   write a full JSON backup to path P, then exit
   python3 -m zmkmon export-keymap --backup B --repo-keymap K [--out P]
@@ -86,8 +86,10 @@ def export_keymap_command(backup_path: str, repo_path: str, out_path: str | None
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="zmkmon", description="ZMK keyboard monitor daemon")
+    parser.add_argument("--no-kwin", action="store_true", help="serve without loading the KWin focus script")
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("serve", help="run the D-Bus service (default)")
+    serve = commands.add_parser("serve", help="run the D-Bus service (default)")
+    serve.add_argument("--no-kwin", action="store_true", default=argparse.SUPPRESS, help="serve without loading the KWin focus script")
     dump = commands.add_parser("dump", help="print a JSON summary of the keyboard, then exit")
     backup = commands.add_parser("backup", help="write a full JSON backup, then exit")
     backup.add_argument("path", help="output file")
@@ -104,7 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = args.command or "serve"
     try:
         if command == "serve":
-            return run_service()
+            return run_service(use_kwin=not args.no_kwin)
         if command == "export-keymap":
             return export_keymap_command(args.backup, args.repo_keymap, args.out)
         snapshot = snapshot_keyboard(args.timeout)

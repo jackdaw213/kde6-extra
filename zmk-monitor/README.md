@@ -3,15 +3,19 @@
 Monitor and edit a ZMK split keyboard (Sofle, BLE) from KDE Plasma 6, without the
 ZMK Studio app. Design and phases: [PLAN.md](PLAN.md).
 
-## What is here (phases P1 and P2)
+## What is here (phases P1 to P5)
 
 `daemon/zmkmon/` is `zmkmond`, a Python daemon:
 
 - `proto.py`, `messages.py`: protobuf wire codec and the ZMK Studio schema (no dependencies).
 - `framing.py`: SOF/ESC/EOF frame layer; handles split GATT values.
 - `studio.py`: Studio RPC client (request ids, 5 s timeout, error mapping, notifications).
-- `bluez.py`: finds connected keyboards by the Studio service UUID; wraps the GATT characteristic.
-- `session.py`: one keyboard session with cached device data; writes refresh the cache.
+- `bluez.py`: finds connected keyboards by the Studio service UUID; wraps the Studio characteristic and the hostlink feed.
+- `session.py`: one keyboard session with cached device data and the hostlink state; writes refresh the cache.
+- `hostlink.py`: codec of the firmware feed (STATE value, COMMAND frame). No D-Bus.
+- `games.py`: game classifier for the focused window. Reads `/proc` through an injectable reader.
+- `policy.py`: auto game layer state machine. Pure: it returns the layer commands to send.
+- `kwin.py`: loads `kwin/focus.js` into KWin through `org.kde.kwin.Scripting`.
 - `state.py`: state JSON and the `WaitState` long-poll waiters.
 - `hid.py`: HID usage names (keyboard page 0x07, consumer page 0x0C) and the modifier wrappers; encode, decode, labels.
 - `keymap_export.py`: live keymap (from a backup file) to ZMK keymap text, based on the repo's `sofle.keymap`.
@@ -19,6 +23,7 @@ ZMK Studio app. Design and phases: [PLAN.md](PLAN.md).
 - `service.py`: the D-Bus service. `views.py`: JSON shapes. `__main__.py`: command line.
 
 `plasmoid/` is the KDE Plasma 6 widget `org.kde.zmkmonitor` ("ZMK Keyboard").
+`kwin/focus.js` is the KWin script that reports the focused window to the daemon.
 
 ## Run
 
@@ -26,6 +31,7 @@ Run from `daemon/`:
 
 ```sh
 python3 -m zmkmon                       # serve the D-Bus API (session bus)
+python3 -m zmkmon serve --no-kwin       # the same, without loading the KWin focus script
 python3 -m zmkmon dump                  # JSON summary of the keyboard, then exit
 python3 -m zmkmon backup FILE.json      # full JSON backup (layouts, keymap, behaviors), then exit
 python3 -m zmkmon export-keymap --backup FILE.json --repo-keymap sofle.keymap [--out OUT]
@@ -69,13 +75,50 @@ in, to load a new widget version.
 The editor button starts `editor/zmk_editor.py`. That file comes in phase P3. Until then the
 button shows `NO_EDITOR`.
 
+## Firmware feed and auto game layer
+
+The keyboard firmware (ZMK module `zmk-hostlink`) adds a GATT service to the keyboard that
+has the Studio service. The service has two characteristics:
+
+- STATE (read, notify): the highest active layer index, the active layer ids, and the
+  central and peripheral battery levels (255 = unknown).
+- COMMAND (write with response): `[op, layer_id]`. Op 1 activates the layer, op 2
+  deactivates it, op 3 sets the layer. The layer id is 0 to 255.
+
+With stock firmware, the feed is missing. The daemon then uses BlueZ for the central battery,
+shows no peripheral battery and no layer, and reports `autoGame.available` as `false`.
+
+The KWin script `kwin/focus.js` sends each window activation to the daemon as
+`FocusChanged`. The daemon loads the script when it starts and unloads it when it stops.
+
+A focused window is a game when one rule matches (the rules are in `games.py`):
+
+- The window class starts with `steam_app_`.
+- The window process has `SteamAppId`, `SteamGameId` or `STEAM_COMPAT_APP_ID` (not 0),
+  `STEAM_COMPAT_DATA_PATH`, or `LUTRIS_GAME_UUID`.
+- A parent process, up to 32 levels up, is gamescope, proton, wine, lutris, heroic, legendary,
+  gogdl, nile or umu-run.
+
+The launcher windows (Steam, Lutris, Heroic) are never games.
+
+When a game has focus, the switch is on and the keyboard is connected, the daemon activates the
+game layer. The default game layer is the layer named `adjust`. When the focus leaves the game,
+the daemon deactivates that layer. After a reconnect, the daemon activates it again while a game
+has focus. The daemon never turns off a layer that the user turned on.
+
+The daemon logs each layer command. To see them:
+
+```sh
+journalctl --user -u zmk-monitor -f
+```
+
 ## Settings
 
 `$XDG_CONFIG_HOME/zmk-monitor/config.json` (default `~/.config/zmk-monitor/config.json`):
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `autoGameEnabled` | bool | `true` | Auto game layer switch (active from P5) |
+| `autoGameEnabled` | bool | `true` | Auto game layer switch |
 | `gameLayerId` | int or null | `null` | Layer for games. `null` means the layer named `adjust` |
 
 A missing or broken file gives the defaults. The daemon writes the file when a client calls `SetAutoGame` or `SetGameLayer`.
@@ -97,7 +140,7 @@ The QML tests (`tests/tst_*.qml`) use fake state JSON and a fake bus. They do no
 Bus name `org.kde.zmkmonitor`, object `/org/kde/zmkmonitor`, interface `org.kde.zmkmonitor1`.
 JSON values are strings. Errors use the name `org.kde.zmkmonitor.Error`; the message starts
 with a code word: `NOT_CONNECTED`, `DEVICE_REFUSED`, `TIMEOUT`, `DISCONNECTED`, `UNKNOWN_LAYER`,
-`WRITE_FAILED`, `NO_EDITOR` or `SPAWN_FAILED`.
+`WRITE_FAILED`, `NO_EDITOR`, `SPAWN_FAILED`, `NO_HOSTLINK` or `BAD_ARGUMENT`.
 
 | Method | Signature | Notes |
 |---|---|---|
@@ -117,10 +160,17 @@ with a code word: `NOT_CONNECTED`, `DEVICE_REFUSED`, `TIMEOUT`, `DISCONNECTED`, 
 | `SetAutoGame` | `(b enabled) -> s` | Writes `config.json`. `{ok}` |
 | `SetGameLayer` | `(u layerId) -> s` | Writes `config.json`. Refused with `UNKNOWN_LAYER` when the keymap is known and has no such layer. `{ok}` |
 | `OpenEditor` | `() -> s` | Starts `editor/zmk_editor.py` as a detached process. `{ok}` |
+| `SetLayer` | `(u op, u layerId) -> s` | Sends one layer command (1 activate, 2 deactivate, 3 to-layer). Refused with `NOT_CONNECTED`, `NO_HOSTLINK` or `BAD_ARGUMENT`. `{ok}` |
+| `FocusChanged` | `(i pid, s resourceClass, s resourceName, s caption) -> ()` | Called by `kwin/focus.js` on each window activation. Clients do not call it. |
 | signal `StateChanged` | `(s json)` | Sent after every state change |
 
 The `device` object is `{name, address, locked}`; it is `null` when no keyboard is connected.
 `layers` is `[{id, index, name}]` from the keymap cache; it is empty until the keymap is read.
-`autoGame` is `{enabled, active, gameLayer}`. `gameLayer` is the chosen layer or the default
-(`adjust`); `active` is always `false` until P5.
-`battery.peripheral` is always `null` until the firmware reports it. `layer` and `focus` are placeholders until P5.
+`autoGame` is `{available, enabled, active, gameLayer}`. `available` is `true` when the keyboard has
+the hostlink feed. `gameLayer` is the chosen layer or the default (`adjust`). `active` is `true` when
+the game layer is active on the keyboard.
+`battery` is the feed value when the feed is up; the peripheral value is `null` when the firmware sends 255.
+Without the feed, `battery.central` comes from BlueZ and `battery.peripheral` is `null`.
+`layer` is `{index, id, name, activeIds}` with the feed, and `null` without it. `id` and `name` are `null`
+when the keymap is not read. `focus` is `{class, isGame, kind, reason}`, or `null` until the first report.
+The `focus` object has no window title.
