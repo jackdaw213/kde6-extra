@@ -46,7 +46,9 @@ class LoadTest(EditorBackendTest):
         self.assertEqual([layer["name"] for layer in backend.layers], ["default", "lower", "raise", "adjust"])
         self.assertEqual(backend.keyCount, 60)
         self.assertEqual(len(backend.keyLabels), 60)
-        self.assertEqual(backend.keyLabels[0], {"text": "`\nEsc", "tooltip": backend.keyLabels[0]["tooltip"]})
+        first = backend.keyLabels[0]
+        self.assertEqual((first["text"], first["kind"], first["tap"], first["hold"]), ("`\nEsc", "holdTap", "Esc", "`"))
+        self.assertIn("Hold: `", first["tooltip"])
         self.assertEqual(backend.currentLayer, 0)
         self.assertEqual(backend.availableLayers, 0)
 
@@ -142,6 +144,31 @@ class SelectionTest(EditorBackendTest):
         board = backend.boardGeometry(900.0, 400.0)
         self.assertEqual(len(board["keys"]), 60)
         self.assertEqual(board["keys"][53]["angle"], 12.0)
+
+    def test_board_unit_is_the_pixel_size_of_one_key(self) -> None:
+        backend, _, _ = self.loaded()
+        board = backend.boardGeometry(900.0, 400.0)
+        self.assertGreater(board["unit"], 0)
+        self.assertAlmostEqual(board["keys"][0]["width"], board["unit"], delta=0.01)
+
+    def test_key_labels_carry_the_kind_and_the_two_labels(self) -> None:
+        backend, _, _ = self.loaded()
+        kinds = {index: backend.keyLabels[index]["kind"] for index in (0, 1, 25, 54, 59)}
+        self.assertEqual(kinds, {0: "holdTap", 1: "key", 25: "holdTap", 54: "layer", 59: "key"})
+        self.assertEqual(backend.keyLabels[54]["tap"], "MO raise")
+        self.assertEqual(backend.keyLabels[54]["hold"], "")
+        self.assertEqual(backend.keyLabels[25]["tap"], "A")
+        self.assertEqual(backend.keyLabels[25]["hold"], "Meta")
+
+    def test_modifier_boxes_have_a_side_and_a_modifier(self) -> None:
+        backend, _, _ = self.loaded()
+        boxes = backend.hidModifiers
+        self.assertEqual(len(boxes), 8)
+        self.assertEqual(
+            [(box["side"], box["modifier"]) for box in boxes[:4]],
+            [("Left", "Ctrl"), ("Left", "Shift"), ("Left", "Alt"), ("Left", "GUI")],
+        )
+        self.assertEqual((boxes[7]["side"], boxes[7]["modifier"], boxes[7]["bit"]), ("Right", "GUI", 0x80))
 
 
 class WriteTest(EditorBackendTest):

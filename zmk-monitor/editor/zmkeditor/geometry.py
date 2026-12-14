@@ -11,6 +11,9 @@ from dataclasses import dataclass
 
 from .model import PhysicalKey
 
+UNIT = 100.0  # layout units in one key (1u). The board scale is in pixels per layout unit.
+MARGIN = 16.0  # pixels between the board and the edge of its area
+
 
 @dataclass(frozen=True)
 class KeyBox:
@@ -58,7 +61,7 @@ def bounds(keys: Sequence[PhysicalKey]) -> tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def fit(keys: Sequence[PhysicalKey], width: float, height: float, margin: float = 8.0) -> Board:
+def fit(keys: Sequence[PhysicalKey], width: float, height: float, margin: float = MARGIN) -> Board:
     """Scale and center the layout so that it fits inside width x height."""
     if not keys:
         return Board(width, height, 1.0, ())

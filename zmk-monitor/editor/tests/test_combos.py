@@ -202,6 +202,7 @@ class LabelTest(unittest.TestCase):
         self.assertEqual(row["index"], 5)
         bindings, layers = self.keymap.layers[0].bindings, self.keymap.layers
         self.assertEqual(row["keys"], "` Esc + " + combos.key_label(30, bindings, self.behaviors, layers))
+        self.assertEqual(row["keyChips"], ["` Esc", combos.key_label(30, bindings, self.behaviors, layers)])
         self.assertEqual(row["keyPositions"], [0, 30])
         self.assertEqual(row["layers"], "lower")
         self.assertEqual(row["timeout"], "40 ms")

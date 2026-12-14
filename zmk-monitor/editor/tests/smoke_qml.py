@@ -16,11 +16,10 @@ from typing import Any
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QObject, QtMsgType, qInstallMessageHandler  # noqa: E402
-from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QtMsgType, qInstallMessageHandler  # noqa: E402
 from PySide6.QtQml import QQmlEngine, QQmlExpression  # noqa: E402
 
-from zmkeditor.app import load_window  # noqa: E402
+from zmkeditor.app import create_application, load_window  # noqa: E402
 from zmkeditor.backend import EditorBackend  # noqa: E402
 
 from .fakes import FakeBus, FakeDaemon, two_combos  # noqa: E402
@@ -43,7 +42,7 @@ def _collect(mode: QtMsgType, _context: Any, message: str) -> None:
 class QmlSmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app = QGuiApplication.instance() or QGuiApplication([])
+        cls.app = create_application([])  # the same style and icon as the editor
         qInstallMessageHandler(_collect)
 
     @classmethod
@@ -62,9 +61,13 @@ class QmlSmokeTest(unittest.TestCase):
         self._settle(lambda: self.backend.status == "ready")
 
     def _close(self) -> None:
+        """Delete the window and its engine now. The Kirigami singletons belong to the engine."""
         self.root.close()
         self.root.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
+        self.engine.deleteLater()
+        self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def _settle(self, done: Any, timeout: float = 10.0) -> None:
         """Run the Qt loop and answer the fake bus until done() is true."""
@@ -97,25 +100,41 @@ class QmlSmokeTest(unittest.TestCase):
         self.assertEqual(self.ask('walk(contentItem, "keyCap", []).length'), 60)
         first = 'walk(contentItem, "keyCap", []).filter(function (c) { return c.index === 0; })[0]'
         self.assertEqual(self.ask(f'{first}.label.text'), "`\nEsc")
-        self.assertEqual(self.ask(f'walk({first}, "keyCapText", [])[0].text'), "`\nEsc")
+        self.assertEqual(self.ask(f'{first}.label.kind'), "holdTap")
+        self.assertEqual(self.ask(f'walk({first}, "keyCapText", [])[0].text'), "Esc")
+        self.assertEqual(self.ask(f'walk({first}, "keyCapHold", [])[0].text'), "`")
+        self.assertEqual(self.ask(f'walk({first}, "keyCapHold", [])[0].visible'), True)
         self.assertEqual(self.ask('walk(contentItem, "statusPanel", [])[0].visible'), False)
 
+    def test_keycaps_show_the_hold_line_only_for_hold_tap_and_layer_keys(self) -> None:
+        cap = 'walk(contentItem, "keyCap", []).filter(function (c) { return c.index === %d; })[0]'
+        self.assertEqual(self.ask(f'walk({cap % 1}, "keyCapHold", [])[0].visible'), False)
+        self.assertEqual(self.ask(f'{cap % 54}.label.kind'), "layer")
+        self.assertEqual(self.ask(f'walk({cap % 54}, "keyCapText", [])[0].text'), "MO raise")
+        self.assertEqual(self.ask(f'walk({cap % 54}, "keyCapHold", [])[0].visible'), False)
+        self.assertEqual(self.ask(f'{cap % 25}.label.kind'), "holdTap")
+        self.assertEqual(self.ask(f'walk({cap % 25}, "keyCapText", [])[0].text'), "A")
+        self.assertEqual(self.ask(f'walk({cap % 25}, "keyCapHold", [])[0].text'), "Meta")
+
     def test_key_click_opens_the_binding_panel_with_the_hid_picker(self) -> None:
-        self.assertEqual(self.ask('walk(contentItem, "bindingPanel", [])[0].visible'), False)
+        self.assertEqual(self.ask('walk(contentItem, "bindingPanel", [])[0].visible'), True)
+        self.assertEqual(self.ask('walk(contentItem, "panelPlaceholder", [])[0].visible'), True)
+        self.assertEqual(self.ask('walk(contentItem, "panelScroll", [])[0].visible'), False)
         self.backend.selectKey(1)
-        self._settle(lambda: self.ask('walk(contentItem, "bindingPanel", [])[0].visible') is True)
-        self.assertEqual(self.ask('walk(contentItem, "panelTitle", [])[0].text'), "Key 1")
+        self._settle(lambda: self.ask('walk(contentItem, "panelScroll", [])[0].visible') is True)
+        self.assertEqual(self.ask('walk(contentItem, "panelPlaceholder", [])[0].visible'), False)
+        self.assertEqual(self.ask('walk(contentItem, "panelTitle", [])[0].text'), "Key 1 \u00b7 default")
         self.assertEqual(self.ask('walk(contentItem, "hidPicker1", [])[0].visible'), True)
         self.assertEqual(self.ask('walk(contentItem, "hidPicker2", [])[0].visible'), False)
         self.assertEqual(self.ask('walk(contentItem, "hidResults", []).length'), 2)
-        self.assertEqual(self.ask('walk(contentItem, "hidCurrent", [])[0].text'), "Key: 1")
+        self.assertEqual(self.ask('walk(contentItem, "hidCurrent", [])[0].text'), "Current: 1")
 
     def test_daemon_missing_shows_the_status_panel(self) -> None:
         self.daemon.down = True
         self.backend.reload()
         self._settle(lambda: self.backend.status == "daemonMissing")
         self.assertEqual(self.ask('walk(contentItem, "statusPanel", [])[0].visible'), True)
-        self.assertEqual(self.ask('walk(contentItem, "statusTitle", [])[0].text'), "Daemon not running")
+        self.assertEqual(self.ask('walk(contentItem, "statusPanel", [])[0].text'), "Daemon not running")
         self.assertEqual(self.ask('walk(contentItem, "layerBar", [])[0].visible'), False)
 
     def test_closing_with_unsaved_changes_asks_first(self) -> None:
@@ -124,8 +143,7 @@ class QmlSmokeTest(unittest.TestCase):
         self.assertTrue(self.backend.unsaved)
         dialog = self.root.findChildren(QObject, "closeDialog")[0]
         self.root.close()
-        self.app.processEvents()
-        self.assertTrue(dialog.property("opened"))
+        self._settle(lambda: dialog.property("opened") is True)
         self.assertTrue(self.root.isVisible())
 
     def test_apply_button_sends_the_binding(self) -> None:
@@ -142,7 +160,7 @@ class QmlSmokeTest(unittest.TestCase):
     def test_remove_button_asks_before_it_removes_the_layer(self) -> None:
         self.act('walk(contentItem, "removeLayerButton", [])[0].click()')
         dialog = self.root.findChildren(QObject, "removeDialog")[0]
-        self.assertTrue(dialog.property("opened"))
+        self._settle(lambda: dialog.property("opened") is True)
         self.assertEqual(len(self.backend.layers), 4)
 
     def test_combos_tab_lists_two_combos_with_the_keymap_hidden(self) -> None:
@@ -151,8 +169,8 @@ class QmlSmokeTest(unittest.TestCase):
         self._settle(lambda: self.ask('walk(contentItem, "combosPage", []).length') == 1)
         self.assertEqual(self.ask('walk(contentItem, "editorRow", [])[0].visible'), False)
         self.assertEqual(self.ask('walk(contentItem, "comboRow", []).length'), 2)
-        self.assertTrue(self.ask('walk(contentItem, "comboRow", [])[1].text').endswith("  \u2192  A"))
-        self.assertEqual(self.ask('walk(contentItem, "comboCount", [])[0].text'), "2 of 64")
+        self.assertEqual(self.ask('walk(walk(contentItem, "comboRow", [])[1], "comboOutput", [])[0].text'), "A")
+        self.assertEqual(self.ask('walk(contentItem, "comboCount", [])[0].text'), "2 of 64 combos")
         self.assertEqual(self.ask('walk(contentItem, "comboEditor", [])[0].visible'), False)
         self.assertEqual(self.ask('walk(header, "combosTab", [])[0].visible'), True)
 
@@ -186,7 +204,7 @@ class QmlSmokeTest(unittest.TestCase):
         self._settle(lambda: self.ask('walk(contentItem, "deleteComboButton", [])[0].enabled') is True)
         self.act('walk(contentItem, "deleteComboButton", [])[0].click()')
         dialog = self.root.findChildren(QObject, "deleteComboDialog")[0]
-        self.assertTrue(dialog.property("opened"))
+        self._settle(lambda: dialog.property("opened") is True)
         self.assertEqual(self.backend.comboDraft["index"], 5)
         self.assertEqual(len(self.backend.combos), 2)
 
@@ -197,6 +215,26 @@ class QmlSmokeTest(unittest.TestCase):
         self.assertEqual(self.ask('walk(header, "combosTab", [])[0].visible'), False)
         self.backend.selectPage("combos")
         self.assertEqual(self.backend.page, "keymap")
+
+    def test_rename_asks_for_a_valid_name_and_shows_the_error(self) -> None:
+        self.act('walk(contentItem, "renameButton", [])[0].click()')
+        dialog = self.root.findChildren(QObject, "renameDialog")[0]
+        field = self.root.findChildren(QObject, "layerNameField")[0]
+        error = self.root.findChildren(QObject, "layerNameError")[0]
+        self._settle(lambda: dialog.property("opened") is True)
+        self.assertEqual(field.property("text"), "default")
+        self.assertEqual(error.property("visible"), False)
+        field.setProperty("text", "   ")
+        self.app.processEvents()
+        self.assertEqual(error.property("visible"), True)
+        self.assertEqual(error.property("text"), self.backend.layerNameError("   "))
+        field.setProperty("text", "x" * (self.backend.maxLayerNameLength + 1))
+        self.app.processEvents()
+        self.assertEqual(error.property("visible"), True)
+        field.setProperty("text", "upper")
+        self.app.processEvents()
+        self.assertEqual(error.property("visible"), False)
+        self.assertEqual(self.ask('walk(contentItem, "layerBar", [])[0].visible'), True)
 
     def test_no_qml_warnings(self) -> None:
         self.backend.selectKey(54)

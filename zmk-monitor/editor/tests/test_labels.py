@@ -69,6 +69,58 @@ class FixtureLabelsTest(unittest.TestCase):
         view = labels.render(model.Binding(51, 0x00070004, 0), {51: behavior}, self.keymap.layers)
         self.assertEqual(view.lines, ("Key Toggle", "A"))
 
+    def test_kinds_of_the_keycaps(self) -> None:
+        self.assertEqual(self.view(0, 0).kind, labels.KIND_HOLD_TAP)
+        self.assertEqual(self.view(0, 23).kind, labels.KIND_KEY)
+        self.assertEqual(self.view(0, 54).kind, labels.KIND_LAYER)
+        self.assertEqual(self.view(1, 42).kind, labels.KIND_TRANSPARENT)
+        self.assertEqual(self.view(2, 34).kind, labels.KIND_EMPTY)
+        self.assertEqual(self.view(2, 1).kind, labels.KIND_BEHAVIOR)
+
+    def test_hold_tap_has_the_tap_as_the_main_label_and_the_hold_as_the_small_one(self) -> None:
+        view = self.view(0, 0)
+        self.assertEqual((view.tap, view.hold), ("Esc", "`"))
+        view = self.view(0, 25)
+        self.assertEqual((view.tap, view.hold), ("A", "Meta"))
+
+    def test_layer_key_has_its_name_as_the_main_label(self) -> None:
+        view = self.view(0, 54)
+        self.assertEqual((view.tap, view.hold), ("MO raise", ""))
+
+    def test_layer_tap_is_a_layer_with_the_layer_as_the_hold(self) -> None:
+        behavior = model.Behavior(
+            id=50,
+            display_name="Layer-Tap",
+            groups=(model.ParamGroup(
+                (model.Descriptor("Layer", model.LAYER_ID),),
+                (model.Descriptor("Key", model.HID_USAGE, keyboard_max=255, consumer_max=4095),),
+            ),),
+        )
+        view = labels.render(model.Binding(50, 2, 0x0007002C), {50: behavior}, self.keymap.layers)
+        self.assertEqual(view.kind, labels.KIND_LAYER)
+        self.assertEqual((view.tap, view.hold), ("Space", "LT raise"))
+
+    def test_hold_tap_without_a_tap_key_shows_the_hold_as_the_main_label(self) -> None:
+        behavior = model.Behavior(
+            id=52,
+            display_name="Mod-Tap",
+            groups=(model.ParamGroup(
+                (model.Descriptor("Hold", model.HID_USAGE, keyboard_max=255, consumer_max=4095),),
+                (model.Descriptor("Tap", model.HID_USAGE, keyboard_max=255, consumer_max=4095),),
+            ),),
+        )
+        view = labels.render(model.Binding(52, 0x000700E1, 0), {52: behavior}, self.keymap.layers)
+        self.assertEqual(view.kind, labels.KIND_HOLD_TAP)
+        self.assertEqual((view.tap, view.hold), ("Shift", ""))
+
+    def test_behavior_parameters_are_the_small_line(self) -> None:
+        view = self.view(2, 1)
+        self.assertEqual((view.kind, view.tap, view.hold), (labels.KIND_BEHAVIOR, "Bluetooth", "Select Profile 0"))
+
+    def test_empty_and_transparent_have_no_small_line(self) -> None:
+        self.assertEqual((self.view(2, 34).tap, self.view(2, 34).hold), ("", ""))
+        self.assertEqual((self.view(1, 42).tap, self.view(1, 42).hold), ("\u25bd", ""))
+
     def test_behavior_without_metadata_shows_its_name(self) -> None:
         view = labels.render(model.Binding(3, 0, 0), self.behaviors, self.keymap.layers)
         self.assertEqual(view.lines, ("mouse_scroll",))

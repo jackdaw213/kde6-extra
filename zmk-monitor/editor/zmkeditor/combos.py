@@ -219,9 +219,11 @@ def row(
 ) -> dict[str, Any]:
     """One line of the combo list. The key labels come from the layer that the page shows."""
     text, tooltip = output_label(combo.binding, behaviors, layers)
+    chips = [key_label(p, bindings, behaviors, layers) for p in sorted(combo.key_positions)]
     return {
         "index": combo.index,
-        "keys": " + ".join(key_label(p, bindings, behaviors, layers) for p in sorted(combo.key_positions)),
+        "keys": " + ".join(chips),
+        "keyChips": chips,
         "keyPositions": sorted(combo.key_positions),
         "output": text,
         "outputTooltip": tooltip,

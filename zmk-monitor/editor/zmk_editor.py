@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # zmkeditor
 
 if TYPE_CHECKING:
     from PySide6.QtCore import QObject
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtWidgets import QApplication
 
     from zmkeditor.backend import EditorBackend
 
@@ -48,14 +48,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=20.0, help="probe: seconds to wait for the data")
     args = parser.parse_args(argv)
 
-    from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlEngine
 
-    from zmkeditor.app import load_window
+    from zmkeditor.app import create_application, load_window
     from zmkeditor.backend import EditorBackend
     from zmkeditor.dbus_bus import DaemonBus
 
-    app = QGuiApplication(sys.argv[:1])
+    app = create_application(sys.argv[:1])
     app.setApplicationName("ZMK keymap editor")
     bus = DaemonBus()
     bus.start_signals()
@@ -74,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     return app.exec()
 
 
-def _probe(app: QGuiApplication, backend: EditorBackend, window: QObject, timeout: float) -> int:
+def _probe(app: QApplication, backend: EditorBackend, window: QObject, timeout: float) -> int:
     """Print the summary when the first read has ended. Fail at the timeout. Shows no window."""
     from PySide6.QtCore import QTimer
 

@@ -28,7 +28,7 @@ class GeometryTest(unittest.TestCase):
     def test_unrotated_keys_have_no_angle(self) -> None:
         board = geometry.fit(self.keys, 900, 420)
         self.assertEqual(board.keys[0].angle, 0.0)
-        self.assertAlmostEqual(min(box.x for box in board.keys), 8.0)  # the left margin
+        self.assertAlmostEqual(min(box.x for box in board.keys), geometry.MARGIN)  # the left margin
 
     def test_thumb_keys_are_rotated_about_their_own_corner(self) -> None:
         board = geometry.fit(self.keys, 900, 420)

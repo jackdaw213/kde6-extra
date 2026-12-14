@@ -1,16 +1,20 @@
 /*
- * Binding editor for one draft: a behavior list and one input per parameter, chosen by the
- * behavior metadata. The keymap shows backend.draft (a key), the combo editor shows the output
+ * Binding editor for one draft: a behavior list and one input per parameter, chosen by the behavior
+ * metadata. The keymap shows backend.draft (a key) in a side card; the combo editor shows the output
  * binding of a combo. The panel only reports the user's choices as signals; the owner calls the
- * backend slot for its draft. Apply and Close are shown only when showApply is true.
+ * backend slot for its draft.
+ *
+ * The body scrolls when the panel is shorter than its content. With showApply, the panel shows a
+ * placeholder while no key is drawn (draft inactive) and the Apply and Close buttons at the bottom.
  */
 pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 
-Pane {
+Item {
     id: panel
 
     required property var backend
@@ -24,113 +28,150 @@ Pane {
     signal applyRequested()
     signal closeRequested()
 
-    ColumnLayout {
-        anchors.fill: parent
-        spacing: 8
+    implicitHeight: content.implicitHeight
 
-        Label {
+    ColumnLayout {
+        id: content
+
+        anchors.fill: parent
+        spacing: Kirigami.Units.smallSpacing
+
+        Kirigami.Heading {
             objectName: "panelTitle"
-            font.bold: true
-            font.pixelSize: 16
+            visible: panel.showApply
+            Layout.fillWidth: true
+            level: 3
+            elide: Text.ElideRight
             text: panel.heading
         }
-        Label {
-            text: "Behavior"
-        }
-        ComboBox {
-            id: behaviorBox
 
-            objectName: "behaviorBox"
+        Kirigami.PlaceholderMessage {
+            objectName: "panelPlaceholder"
+            visible: panel.showApply && !panel.draft.active
             Layout.fillWidth: true
-            model: panel.backend.behaviorChoices
-            textRole: "name"
-            currentIndex: panel.draft.behaviorIndex
-            onActivated: function (index) {
-                panel.behaviorChosen(panel.backend.behaviorChoices[index].id)
-            }
+            Layout.fillHeight: true
+            icon.name: "input-keyboard"
+            text: "Click a key to change it"
         }
 
-        Repeater {
-            model: panel.draft.controls
+        ScrollView {
+            id: scroll
 
-            delegate: ColumnLayout {
-                id: row
+            objectName: "panelScroll"
+            visible: panel.draft.active
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            contentWidth: availableWidth
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-                required property var modelData
+            ColumnLayout {
+                width: scroll.availableWidth
+                spacing: Kirigami.Units.smallSpacing
 
-                objectName: "parameter" + row.modelData.slot
-                Layout.fillWidth: true
-                spacing: 4
-                visible: row.modelData.kind !== "none"
-
-                Label {
-                    font.bold: true
-                    text: row.modelData.kind === "unknown"
-                        ? "Parameter " + row.modelData.slot + " (this editor cannot write it)"
-                        : row.modelData.label
+                SectionLabel {
+                    text: "Behavior"
                 }
                 ComboBox {
-                    objectName: "choiceBox" + row.modelData.slot
-                    visible: row.modelData.kind === "constant" || row.modelData.kind === "layerId"
+                    id: behaviorBox
+
+                    objectName: "behaviorBox"
                     Layout.fillWidth: true
-                    model: row.modelData.options
+                    model: panel.backend.behaviorChoices
                     textRole: "name"
-                    currentIndex: row.modelData.index
+                    currentIndex: panel.draft.behaviorIndex
                     onActivated: function (index) {
-                        panel.paramChosen(row.modelData.slot, row.modelData.options[index].value)
+                        panel.behaviorChosen(panel.backend.behaviorChoices[index].id)
                     }
                 }
-                SpinBox {
-                    objectName: "rangeBox" + row.modelData.slot
-                    visible: row.modelData.kind === "range"
-                    Layout.fillWidth: true
-                    from: row.modelData.minimum
-                    to: row.modelData.maximum
-                    value: row.modelData.value
-                    onValueModified: panel.paramChosen(row.modelData.slot, value)
-                }
-                HidPicker {
-                    objectName: "hidPicker" + row.modelData.slot
-                    visible: row.modelData.kind === "hidUsage"
-                    Layout.fillWidth: true
-                    backend: panel.backend
-                    control: row.modelData
-                    onChosen: function (slot, usage, modifiers) {
-                        panel.hidChosen(slot, usage, modifiers)
+
+                Repeater {
+                    model: panel.draft.controls
+
+                    delegate: ColumnLayout {
+                        id: row
+
+                        required property var modelData
+
+                        objectName: "parameter" + row.modelData.slot
+                        Layout.fillWidth: true
+                        Layout.topMargin: Kirigami.Units.smallSpacing
+                        spacing: Kirigami.Units.smallSpacing
+                        visible: row.modelData.kind !== "none"
+
+                        SectionLabel {
+                            text: row.modelData.kind === "unknown"
+                                ? "Parameter " + row.modelData.slot + " (this editor cannot write it)"
+                                : row.modelData.label
+                        }
+                        ComboBox {
+                            objectName: "choiceBox" + row.modelData.slot
+                            visible: row.modelData.kind === "constant" || row.modelData.kind === "layerId"
+                            Layout.fillWidth: true
+                            model: row.modelData.options
+                            textRole: "name"
+                            currentIndex: row.modelData.index
+                            onActivated: function (index) {
+                                panel.paramChosen(row.modelData.slot, row.modelData.options[index].value)
+                            }
+                        }
+                        SpinBox {
+                            objectName: "rangeBox" + row.modelData.slot
+                            visible: row.modelData.kind === "range"
+                            Layout.fillWidth: true
+                            from: row.modelData.minimum
+                            to: row.modelData.maximum
+                            value: row.modelData.value
+                            onValueModified: panel.paramChosen(row.modelData.slot, value)
+                        }
+                        HidPicker {
+                            objectName: "hidPicker" + row.modelData.slot
+                            visible: row.modelData.kind === "hidUsage"
+                            Layout.fillWidth: true
+                            backend: panel.backend
+                            control: row.modelData
+                            onChosen: function (slot, usage, modifiers) {
+                                panel.hidChosen(slot, usage, modifiers)
+                            }
+                        }
                     }
+                }
+
+                Kirigami.InlineMessage {
+                    objectName: "draftErrors"
+                    Layout.fillWidth: true
+                    Layout.topMargin: Kirigami.Units.smallSpacing
+                    type: Kirigami.MessageType.Error
+                    visible: text !== ""
+                    text: panel.draft.errors.join("\n")
                 }
             }
-        }
-
-        Label {
-            objectName: "draftErrors"
-            Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            color: "#b00020"
-            visible: text !== ""
-            text: panel.draft.errors.join("\n")
-        }
-
-        Item {
-            Layout.fillHeight: true
         }
 
         RowLayout {
             objectName: "applyRow"
             visible: panel.showApply
             Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
 
-            Button {
-                objectName: "applyButton"
-                text: "Apply"
-                highlighted: true
-                enabled: panel.backend.canWrite && panel.draft.valid
-                onClicked: panel.applyRequested()
+            Item {
+                Layout.fillWidth: true
             }
             Button {
                 objectName: "closeEditorButton"
                 text: "Close"
+                icon.name: "window-close"
+                enabled: panel.draft.active
                 onClicked: panel.closeRequested()
+            }
+            Button {
+                objectName: "applyButton"
+                text: "Apply"
+                icon.name: "dialog-ok-apply"
+                highlighted: true
+                enabled: panel.backend.canWrite && panel.draft.valid
+                onClicked: panel.applyRequested()
             }
         }
     }

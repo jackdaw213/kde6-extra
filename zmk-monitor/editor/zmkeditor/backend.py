@@ -169,7 +169,12 @@ class EditorBackend(QObject):
 
     @Property(list, constant=True)
     def hidModifiers(self) -> list[dict[str, Any]]:
-        return [{"name": name, "bit": bit} for name, bit in hid_picker.MODIFIERS]
+        """The modifier boxes. The name "Left Ctrl" gives side "Left" and modifier "Ctrl" (grid row and column)."""
+        boxes: list[dict[str, Any]] = []
+        for name, bit in hid_picker.MODIFIERS:
+            side, modifier = name.split(" ", 1)
+            boxes.append({"name": name, "bit": bit, "side": side, "modifier": modifier})
+        return boxes
 
     @Property(str, notify=pageChanged)
     def page(self) -> str:
@@ -434,6 +439,7 @@ class EditorBackend(QObject):
         return {
             "width": board.width,
             "height": board.height,
+            "unit": board.scale * geometry.UNIT,
             "keys": [
                 {
                     "index": key.index,
@@ -872,7 +878,7 @@ class EditorBackend(QObject):
             self._key_labels = []
             return
         self._key_labels = [
-            {"text": view.text, "tooltip": view.tooltip}
+            {"text": view.text, "tooltip": view.tooltip, "kind": view.kind, "tap": view.tap, "hold": view.hold}
             for view in (labels.render(b, self._behaviors, self._keymap.layers) for b in layer.bindings)
         ]
 

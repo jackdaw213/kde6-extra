@@ -8,14 +8,17 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs
+import org.kde.kirigami as Kirigami
 
 ApplicationWindow {
     id: window
 
     required property var backend
     readonly property bool ready: window.backend.status === "ready"
+    readonly property bool keymapPage: window.ready && window.backend.page === "keymap"
     readonly property string currentLayerName: window.backend.currentLayer < window.backend.layers.length
         ? window.backend.layers[window.backend.currentLayer].name : ""
+    readonly property real panelWidth: Math.round(Math.min(360, Math.max(280, window.width * 0.3)))
     property bool closeConfirmed: false
     property bool closeAfterWrite: false
     property string notice: ""
@@ -23,11 +26,13 @@ ApplicationWindow {
 
     objectName: "editorWindow"
     width: 1180
-    height: 720
+    height: 760
     minimumWidth: 640
     minimumHeight: 460
     visible: true
     title: "ZMK keymap" + (window.backend.unsaved ? " - unsaved changes" : "")
+    Kirigami.Theme.colorSet: Kirigami.Theme.Window
+    color: Kirigami.Theme.backgroundColor
 
     onClosing: function (close) {
         if (window.closeConfirmed || !window.backend.unsaved) {
@@ -65,22 +70,41 @@ ApplicationWindow {
     header: ToolBar {
         RowLayout {
             anchors.fill: parent
-            spacing: 12
+            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.rightMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
 
-            Label {
+            Kirigami.Icon {
+                Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
+                Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
+                source: "input-keyboard"
+            }
+            Kirigami.Heading {
                 objectName: "deviceLabel"
-                font.bold: true
-                text: window.backend.deviceName !== "" ? "Keyboard: " + window.backend.deviceName : "Keyboard"
+                level: 4
+                elide: Text.ElideRight
+                text: window.backend.deviceName !== "" ? window.backend.deviceName : "Keyboard"
+            }
+            Rectangle {
+                Layout.preferredWidth: Kirigami.Units.smallSpacing
+                Layout.preferredHeight: Kirigami.Units.smallSpacing
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+                radius: width / 2
+                color: window.backend.connected ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
             }
             Label {
                 objectName: "connectionLabel"
                 text: window.backend.connected ? "Connected" : "Not connected"
             }
+
+            Item {
+                Layout.fillWidth: true
+            }
             TabBar {
                 id: pageTabs
 
                 objectName: "pageTabs"
-                Layout.preferredWidth: 220
+                visible: window.ready
 
                 Binding {
                     target: pageTabs
@@ -103,11 +127,15 @@ ApplicationWindow {
             Item {
                 Layout.fillWidth: true
             }
-            Button {
+            ToolButton {
                 objectName: "reloadButton"
-                text: "Reload"
+                icon.name: "view-refresh"
                 enabled: window.backend.status !== "loading"
                 onClicked: window.backend.reload()
+                Accessible.name: "Reload"
+                ToolTip.visible: hovered
+                ToolTip.text: "Reload the keyboard data"
+                ToolTip.delay: 500
             }
         }
     }
@@ -115,35 +143,47 @@ ApplicationWindow {
     footer: ToolBar {
         RowLayout {
             anchors.fill: parent
-            spacing: 8
+            anchors.leftMargin: Kirigami.Units.largeSpacing
+            anchors.rightMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
 
+            Kirigami.Icon {
+                objectName: "unsavedIcon"
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                source: window.backend.unsaved ? "dialog-warning" : "dialog-ok-apply"
+            }
             Label {
                 objectName: "unsavedLabel"
                 font.bold: window.backend.unsaved
+                color: window.backend.unsaved ? Kirigami.Theme.neutralTextColor : Kirigami.Theme.textColor
                 text: window.backend.unsaved ? "Unsaved changes" : "No unsaved changes"
             }
             Label {
-                objectName: "errorLabel"
+                objectName: "noticeLabel"
                 Layout.fillWidth: true
                 elide: Text.ElideRight
-                color: "#b00020"
-                text: window.backend.errorText !== "" ? window.backend.errorText : window.notice
+                color: Kirigami.Theme.positiveTextColor
+                text: window.notice
             }
             Button {
                 objectName: "backupButton"
-                text: "Backup..."
+                text: "Backup…"
+                icon.name: "document-export"
                 enabled: window.ready
                 onClicked: backupDialog.open()
             }
             Button {
                 objectName: "discardButton"
-                text: "Discard..."
+                text: "Discard…"
+                icon.name: "edit-undo"
                 enabled: window.backend.canWrite && window.backend.unsaved
                 onClicked: discardDialog.open()
             }
             Button {
                 objectName: "saveButton"
                 text: "Save"
+                icon.name: "document-save"
                 highlighted: true
                 enabled: window.backend.canWrite && window.backend.unsaved
                 onClicked: window.backend.saveChanges()
@@ -153,99 +193,114 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 8
-        spacing: 8
+        anchors.margins: Kirigami.Units.largeSpacing
+        spacing: Kirigami.Units.largeSpacing
 
-        ColumnLayout {
-            objectName: "statusPanel"
-            visible: !window.ready
+        Kirigami.InlineMessage {
+            objectName: "errorLabel"
             Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            Item {
-                Layout.fillHeight: true
-            }
-            Label {
-                objectName: "statusTitle"
-                Layout.alignment: Qt.AlignHCenter
-                font.pixelSize: 20
-                font.bold: true
-                text: window.backend.statusTitle
-            }
-            Label {
-                objectName: "statusText"
-                Layout.alignment: Qt.AlignHCenter
-                Layout.maximumWidth: 520
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-                text: window.backend.statusText
-            }
-            Button {
-                objectName: "statusReload"
-                Layout.alignment: Qt.AlignHCenter
-                text: "Reload"
-                enabled: window.backend.status !== "loading"
-                onClicked: window.backend.reload()
-            }
-            Item {
-                Layout.fillHeight: true
-            }
+            type: Kirigami.MessageType.Error
+            visible: text !== ""
+            text: window.backend.errorText
         }
-
         LayerBar {
             objectName: "layerBar"
-            visible: window.ready && window.backend.page === "keymap"
+            visible: window.keymapPage
             Layout.fillWidth: true
             backend: window.backend
             onRemoveRequested: removeDialog.open()
+            onRenameRequested: renameDialog.open()
         }
 
-        RowLayout {
-            objectName: "editorRow"
-            visible: window.ready && window.backend.page === "keymap"
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 8
 
-            KeyboardBoard {
-                objectName: "board"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                backend: window.backend
-                selectedIndex: window.backend.selectedKey
-                onKeyTapped: function (index) {
-                    window.backend.selectKey(index)
+            ColumnLayout {
+                objectName: "statusArea"
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 4 * Kirigami.Units.largeSpacing, 520)
+                spacing: Kirigami.Units.largeSpacing
+                visible: !window.ready
+
+                BusyIndicator {
+                    objectName: "statusBusy"
+                    Layout.alignment: Qt.AlignHCenter
+                    visible: window.backend.status === "loading"
+                    running: visible
+                }
+                Kirigami.PlaceholderMessage {
+                    objectName: "statusPanel"
+                    Layout.fillWidth: true
+                    visible: !window.ready
+                    icon.name: window.backend.status === "notConnected" ? "input-keyboard"
+                        : window.backend.status === "loading" ? "" : "dialog-error"
+                    text: window.backend.statusTitle
+                    explanation: window.backend.statusText
+                    helpfulAction: Kirigami.Action {
+                        text: "Reload"
+                        icon.name: "view-refresh"
+                        enabled: window.backend.status !== "loading"
+                        onTriggered: window.backend.reload()
+                    }
                 }
             }
-            BindingPanel {
-                objectName: "bindingPanel"
-                visible: window.backend.draft.active
-                Layout.preferredWidth: 340
-                Layout.fillHeight: true
-                backend: window.backend
-                draft: window.backend.draft
-                heading: "Key " + window.backend.draft.keyIndex
-                onBehaviorChosen: function (behaviorId) {
-                    window.backend.setDraftBehavior(behaviorId)
-                }
-                onParamChosen: function (slot, value) {
-                    window.backend.setDraftParam(slot, value)
-                }
-                onHidChosen: function (slot, usage, modifiers) {
-                    window.backend.setDraftHid(slot, usage, modifiers)
-                }
-                onApplyRequested: window.backend.applyBinding()
-                onCloseRequested: window.backend.clearSelection()
-            }
-        }
 
-        Loader {
-            objectName: "combosLoader"
-            active: window.ready && window.backend.page === "combos"
-            visible: active
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            sourceComponent: combosComponent
+            RowLayout {
+                objectName: "editorRow"
+                visible: window.keymapPage
+                anchors.fill: parent
+                spacing: Kirigami.Units.largeSpacing
+
+                KeyboardBoard {
+                    objectName: "board"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    backend: window.backend
+                    selectedIndex: window.backend.selectedKey
+                    onKeyTapped: function (index) {
+                        window.backend.selectKey(index)
+                    }
+                }
+                Kirigami.Card {
+                    objectName: "bindingCard"
+                    Layout.fillWidth: false
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: window.panelWidth
+
+                    contentItem: Item {
+                        BindingPanel {
+                            objectName: "bindingPanel"
+                            anchors.fill: parent
+                            anchors.margins: Kirigami.Units.largeSpacing
+                            backend: window.backend
+                            draft: window.backend.draft
+                            heading: window.backend.draft.active
+                                ? "Key " + window.backend.draft.keyIndex + " · " + window.currentLayerName
+                                : "Key binding"
+                            onBehaviorChosen: function (behaviorId) {
+                                window.backend.setDraftBehavior(behaviorId)
+                            }
+                            onParamChosen: function (slot, value) {
+                                window.backend.setDraftParam(slot, value)
+                            }
+                            onHidChosen: function (slot, usage, modifiers) {
+                                window.backend.setDraftHid(slot, usage, modifiers)
+                            }
+                            onApplyRequested: window.backend.applyBinding()
+                            onCloseRequested: window.backend.clearSelection()
+                        }
+                    }
+                }
+            }
+
+            Loader {
+                objectName: "combosLoader"
+                active: window.ready && window.backend.page === "combos"
+                visible: active
+                anchors.fill: parent
+                sourceComponent: combosComponent
+            }
         }
     }
 
@@ -257,6 +312,71 @@ ApplicationWindow {
             onDeleteRequested: function (index) {
                 window.comboToDelete = index
                 deleteComboDialog.open()
+            }
+        }
+    }
+
+    Dialog {
+        id: renameDialog
+
+        readonly property string nameError: window.backend.layerNameError(renameField.text)
+        readonly property bool canRename: window.backend.canWrite
+            && renameField.text.trim() !== window.currentLayerName
+            && nameError === ""
+
+        objectName: "renameDialog"
+        title: "Rename layer"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(420, window.width - 2 * Kirigami.Units.largeSpacing)
+        onAboutToShow: {
+            renameField.text = window.currentLayerName
+            renameField.selectAll()
+            renameField.forceActiveFocus()
+        }
+        onAccepted: window.backend.renameLayer(window.backend.currentLayer, renameField.text)
+
+        footer: DialogButtonBox {
+            Button {
+                objectName: "renameConfirmButton"
+                text: "Rename"
+                icon.name: "dialog-ok-apply"
+                enabled: renameDialog.canRename
+                DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole
+            }
+            Button {
+                text: "Cancel"
+                icon.name: "window-close"
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+            }
+        }
+
+        ColumnLayout {
+            width: renameDialog.availableWidth
+            spacing: Kirigami.Units.smallSpacing
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "Layer name (up to " + window.backend.maxLayerNameLength + " characters)"
+            }
+            TextField {
+                id: renameField
+
+                objectName: "layerNameField"
+                Layout.fillWidth: true
+                placeholderText: "Layer name"
+                onAccepted: if (renameDialog.canRename) {
+                    renameDialog.accept()
+                }
+            }
+            Label {
+                objectName: "layerNameError"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: text !== ""
+                color: Kirigami.Theme.negativeTextColor
+                text: renameDialog.nameError
             }
         }
     }
@@ -327,6 +447,8 @@ ApplicationWindow {
         standardButtons: Dialog.Yes | Dialog.No
 
         Label {
+            width: removeDialog.availableWidth
+            wrapMode: Text.WordWrap
             text: "Remove the layer \"" + window.currentLayerName + "\"? Its keys are lost when you save."
         }
 

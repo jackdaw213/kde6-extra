@@ -91,12 +91,17 @@ python3 editor/zmk_editor.py --probe    # read the data, print a JSON summary, e
 
 The editor talks only to the daemon on the session bus. It never opens the keyboard.
 
-- Keys: the physical layout drawn to fit the window. Each key shows its binding: a HID key
-  (`Esc`, `Ctrl+C`), a layer (`MO raise`), a hold-tap (hold over tap, two lines), `▽` for
-  transparent and empty for none. Hover a key for the full description.
-- Click a key: choose a behavior and its parameters. A key picker with search and modifier
-  boxes gives HID keys. Apply sends `SetBinding`. The daemon error text shows on failure.
-- Layers: tabs, rename, add (only when the keymap has a free layer), remove (asks first), move.
+- Look: the window uses the Plasma Qt style (`org.kde.desktop`; Fusion when it is not installed)
+  and the Kirigami colors, so it follows the Plasma color scheme. The icon is `input-keyboard`.
+- Keys: the physical layout drawn as keycaps, centered. Each key shows its binding: a HID key
+  (`Esc`, `Ctrl+C`) in the middle, a layer (`MO raise`) in a tint, a hold-tap with the tap in the
+  middle and the hold small at the bottom, `▽` dimmed for transparent, an empty dimmed cap for none.
+  Hover a key for the full description.
+- Click a key: the panel on the right (about 360 px) shows its behavior and parameters. A key picker
+  with search and a grid of modifier boxes gives HID keys. Apply sends `SetBinding`. The daemon error
+  text shows on failure. With no key selected, the panel shows a hint, so the board does not move.
+- Layers: tabs on the left. The icon buttons on the right add (only when the keymap has a free
+  layer), move, rename (a dialog that shows the name error), and remove (asks first).
 - Combos: a second tab, when the firmware has combo editing. See [Combos](#combos).
 - Bottom bar: unsaved state, Save, Discard (asks first), Backup (JSON, the same format as
   `python3 -m zmkmon backup`). Closing with unsaved changes asks: Save, Discard or Cancel.

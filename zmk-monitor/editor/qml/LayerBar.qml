@@ -1,12 +1,15 @@
 /*
- * Layer tabs and layer actions. The selected tab is backend.currentLayer (an index).
- * Layer IDs are used by the daemon for renames; the actions here use indexes.
+ * Layer tabs (left) and the layer actions (right, icon buttons with tooltips). The selected tab is
+ * backend.currentLayer (an index). Layer IDs are used by the daemon for renames; the actions here
+ * use indexes. Rename and remove ask the window (renameRequested, removeRequested): the window owns
+ * the dialogs.
  */
 pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 
 RowLayout {
     id: bar
@@ -14,88 +17,95 @@ RowLayout {
     required property var backend
     readonly property int count: bar.backend.layers.length
     readonly property bool writable: bar.backend.canWrite
-    readonly property string currentName: bar.backend.currentLayer < bar.count
-        ? bar.backend.layers[bar.backend.currentLayer].name : ""
 
     signal removeRequested()
+    signal renameRequested()
 
-    spacing: 6
+    spacing: Kirigami.Units.smallSpacing
 
-    TabBar {
-        id: tabs
+    // The tab bar is made only when a layer exists: the Qt style cannot size an empty tab bar.
+    Loader {
+        id: tabsLoader
 
-        objectName: "layerTabs"
         Layout.fillWidth: true
+        active: bar.count > 0
+        sourceComponent: TabBar {
+            id: tabs
 
-        Binding {
-            target: tabs
-            property: "currentIndex"
-            value: bar.backend.currentLayer
-        }
+            objectName: "layerTabs"
+            width: tabsLoader.width
 
-        onCurrentIndexChanged: bar.backend.selectLayer(tabs.currentIndex)
+            Binding {
+                target: tabs
+                property: "currentIndex"
+                value: bar.backend.currentLayer
+            }
 
-        Repeater {
-            model: bar.backend.layers
+            onCurrentIndexChanged: bar.backend.selectLayer(tabs.currentIndex)
 
-            TabButton {
-                id: tab
+            Repeater {
+                model: bar.backend.layers
 
-                required property var modelData
+                TabButton {
+                    id: tab
 
-                objectName: "layerTab"
-                text: tab.modelData.name
+                    required property var modelData
+
+                    objectName: "layerTab"
+                    text: tab.modelData.name
+                }
             }
         }
     }
 
-    Button {
+    ToolButton {
         objectName: "addLayerButton"
-        text: "Add layer"
+        icon.name: "list-add"
         enabled: bar.backend.canAddLayer
         onClicked: bar.backend.addLayer()
+        Accessible.name: "Add layer"
+        ToolTip.visible: hovered
+        ToolTip.text: "Add layer"
+        ToolTip.delay: 500
     }
-    Button {
+    ToolButton {
         objectName: "moveLeftButton"
-        text: "Move left"
+        icon.name: "go-previous"
         enabled: bar.writable && bar.backend.currentLayer > 0
         onClicked: bar.backend.moveLayer(bar.backend.currentLayer, bar.backend.currentLayer - 1)
+        Accessible.name: "Move layer left"
+        ToolTip.visible: hovered
+        ToolTip.text: "Move layer left"
+        ToolTip.delay: 500
     }
-    Button {
+    ToolButton {
         objectName: "moveRightButton"
-        text: "Move right"
+        icon.name: "go-next"
         enabled: bar.writable && bar.backend.currentLayer < bar.count - 1
         onClicked: bar.backend.moveLayer(bar.backend.currentLayer, bar.backend.currentLayer + 1)
+        Accessible.name: "Move layer right"
+        ToolTip.visible: hovered
+        ToolTip.text: "Move layer right"
+        ToolTip.delay: 500
     }
-    Button {
+    ToolButton {
+        objectName: "renameButton"
+        icon.name: "edit-rename"
+        enabled: bar.writable
+        onClicked: bar.renameRequested()
+        Accessible.name: "Rename layer"
+        ToolTip.visible: hovered
+        ToolTip.text: "Rename layer"
+        ToolTip.delay: 500
+    }
+    ToolButton {
         objectName: "removeLayerButton"
-        text: "Remove"
+        icon.name: "edit-delete"
         enabled: bar.writable && bar.count > 1
         onClicked: bar.removeRequested()
-    }
-    TextField {
-        id: nameField
-
-        objectName: "layerNameField"
-        Layout.preferredWidth: 150
-        placeholderText: "Layer name"
-
-        Binding {
-            target: nameField
-            property: "text"
-            value: bar.currentName
-        }
-    }
-    Label {
-        objectName: "layerNameError"
-        visible: text !== ""
-        color: "#b00020"
-        text: bar.backend.layerNameError(nameField.text)
-    }
-    Button {
-        objectName: "renameButton"
-        text: "Rename"
-        enabled: bar.writable && nameField.text.trim() !== bar.currentName && bar.backend.layerNameError(nameField.text) === ""
-        onClicked: bar.backend.renameLayer(bar.backend.currentLayer, nameField.text)
+        Accessible.name: "Remove layer"
+        ToolTip.visible: hovered
+        ToolTip.text: "Remove layer"
+        ToolTip.delay: 500
     }
 }
