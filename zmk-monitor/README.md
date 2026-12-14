@@ -3,11 +3,12 @@
 Monitor and edit a ZMK split keyboard (Sofle, BLE) from KDE Plasma 6, without the
 ZMK Studio app. Design and phases: [PLAN.md](PLAN.md).
 
-## What is here (phases P1 to P5)
+## What is here (phases P1 to P6)
 
 `daemon/zmkmon/` is `zmkmond`, a Python daemon:
 
-- `proto.py`, `messages.py`: protobuf wire codec and the ZMK Studio schema (no dependencies).
+- `proto.py`, `messages.py`: protobuf wire codec and the ZMK Studio schema, with the fork combos
+  subsystem (no dependencies).
 - `framing.py`: SOF/ESC/EOF frame layer; handles split GATT values.
 - `studio.py`: Studio RPC client (request ids, 5 s timeout, error mapping, notifications).
 - `bluez.py`: finds connected keyboards by the Studio service UUID; wraps the Studio characteristic and the hostlink feed.
@@ -35,7 +36,7 @@ Run from `daemon/`:
 python3 -m zmkmon                       # serve the D-Bus API (session bus)
 python3 -m zmkmon serve --no-kwin       # the same, without loading the KWin focus script
 python3 -m zmkmon dump                  # JSON summary of the keyboard, then exit
-python3 -m zmkmon backup FILE.json      # full JSON backup (layouts, keymap, behaviors), then exit
+python3 -m zmkmon backup FILE.json      # full JSON backup (layouts, keymap, behaviors, combos), then exit
 python3 -m zmkmon export-keymap --backup FILE.json --repo-keymap sofle.keymap [--out OUT]
                                        # ZMK keymap text from a backup; reads two files, no keyboard
 ```
@@ -93,6 +94,7 @@ The editor talks only to the daemon on the session bus. It never opens the keybo
 - Click a key: choose a behavior and its parameters. A key picker with search and modifier
   boxes gives HID keys. Apply sends `SetBinding`. The daemon error text shows on failure.
 - Layers: tabs, rename, add (only when the keymap has a free layer), remove (asks first), move.
+- Combos: a second tab, when the firmware has combo editing. See [Combos](#combos).
 - Bottom bar: unsaved state, Save, Discard (asks first), Backup (JSON, the same format as
   `python3 -m zmkmon backup`). Closing with unsaved changes asks: Save, Discard or Cancel.
 
@@ -107,6 +109,40 @@ Decisions:
   `dbus-python` on a worker thread. QtDBus would send these values as `i` or `x`.
 
 Tests: `editor/tests/` (unit tests and an offscreen QML smoke test). The gate runs them.
+
+## Combos
+
+Combo editing needs the ZMK fork `danielsvane/zmk@customkeyboards`, built with
+`CONFIG_ZMK_COMBO_RUNTIME_EDITING=y`. The keyboard has up to 64 combos, and a combo has up to
+4 keys. Without this firmware the Combos tab is hidden.
+
+- The Combos tab lists the combos. Each row shows the key labels of the current layer, the output,
+  the layers and the timeout. Click a row to edit it. Add combo starts a new combo in the lowest free
+  slot of the keyboard.
+- A combo needs 2 to 4 keys. Click keys on the drawing to pick them; click a picked key again to
+  remove it. The editor refuses a combo whose keys already form another combo on an overlapping layer.
+- Layers: check the layers where the combo works. No layer checked means all layers.
+- Timeout and require prior idle: milliseconds. -1 is the firmware default.
+- Slow release: the firmware option of the combo.
+- Output: the same binding panel as for a key.
+- Save combo sends `AddCombo` or `SetCombo`. Delete asks first and sends `RemoveCombo`.
+- Changes stay in RAM until `SaveChanges`. Save and Discard cover the keymap and the combos. When one
+  part fails, the error names it, and the other part is still saved.
+- `unsaved` in the state is true when the keymap or the combos have unsaved changes.
+- Firmware without combo editing: `GetCombos` returns `supported: false`, and the tab is hidden.
+
+A combo as JSON (one item of `GetCombos`; the argument of `SetCombo` and `AddCombo`):
+
+```json
+{"index": 0, "keyPositions": [12, 13], "layers": 0,
+ "binding": {"behaviorId": 6, "param1": 458756, "param2": 0},
+ "timeoutMs": -1, "requirePriorIdleMs": -1, "slowRelease": false}
+```
+
+`layers` is a bit mask of layer IDs: bit n is the layer with ID n, and 0 means all layers.
+`AddCombo` ignores `index`. The daemon checks only the value ranges. The editor checks the combo
+rules (keys, duplicates, slots, layer IDs). The keyboard makes the last check. Its refusal shows as
+`DEVICE_REFUSED` with the keyboard code.
 
 ## Firmware feed and auto game layer
 
@@ -173,7 +209,8 @@ The QML tests (`tests/tst_*.qml`) use fake state JSON and a fake bus. They do no
 Bus name `org.kde.zmkmonitor`, object `/org/kde/zmkmonitor`, interface `org.kde.zmkmonitor1`.
 JSON values are strings. Errors use the name `org.kde.zmkmonitor.Error`; the message starts
 with a code word: `NOT_CONNECTED`, `DEVICE_REFUSED`, `TIMEOUT`, `DISCONNECTED`, `UNKNOWN_LAYER`,
-`WRITE_FAILED`, `NO_EDITOR`, `SPAWN_FAILED`, `NO_HOSTLINK` or `BAD_ARGUMENT`.
+`WRITE_FAILED`, `NO_EDITOR`, `SPAWN_FAILED`, `NO_HOSTLINK`, `BAD_ARGUMENT` or `NOT_SUPPORTED`
+(the firmware has no such feature, for example combo editing).
 
 | Method | Signature | Notes |
 |---|---|---|
@@ -187,9 +224,13 @@ with a code word: `NOT_CONNECTED`, `DEVICE_REFUSED`, `TIMEOUT`, `DISCONNECTED`, 
 | `RemoveLayer` | `(u index) -> s` | Async. `{ok}` |
 | `MoveLayer` | `(u start, u dest) -> s` | Async. `{ok}` |
 | `RenameLayer` | `(u layerId, s name) -> s` | Async. `{ok}` |
-| `SaveChanges` | `() -> s` | Async. `{ok}` |
-| `DiscardChanges` | `() -> s` | Async. `{ok}` |
-| `CheckUnsaved` | `() -> b` | Async |
+| `SaveChanges` | `() -> s` | Async. Saves the keymap and the combos. `{ok}`. A failed part is named in the error |
+| `DiscardChanges` | `() -> s` | Async. Discards the unsaved keymap and combo changes. `{ok}` |
+| `CheckUnsaved` | `() -> b` | Async. True when the keymap or the combos have unsaved changes |
+| `GetCombos` | `() -> s` | Async. `{supported, combos, maxCombos, maxKeysPerCombo}`. Each combo is in the [Combos](#combos) JSON form |
+| `SetCombo` | `(s json) -> s` | Async. The JSON is one combo with its `index`. RAM only until `SaveChanges`. `{ok}` |
+| `AddCombo` | `(s json) -> s` | Async. The JSON is one combo; `index` is ignored. The keyboard picks the slot. `{index}` |
+| `RemoveCombo` | `(u index) -> s` | Async. RAM only until `SaveChanges`. `{ok}` |
 | `SetAutoGame` | `(b enabled) -> s` | Writes `config.json`. `{ok}` |
 | `SetGameLayer` | `(u layerId) -> s` | Writes `config.json`. Refused with `UNKNOWN_LAYER` when the keymap is known and has no such layer. `{ok}` |
 | `OpenEditor` | `() -> s` | Starts `editor/zmk_editor.py` as a detached process. `{ok}` |

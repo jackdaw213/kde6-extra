@@ -8,6 +8,7 @@ from zmkmon.bluez import (
     STUDIO_CHAR_UUID,
     STUDIO_SERVICE_UUID,
     ObjectMirror,
+    SerialWriter,
     battery_percentage,
     find_studio_devices,
 )
@@ -102,6 +103,51 @@ class ObjectMirrorTest(unittest.TestCase):
         mirror = ObjectMirror()
         mirror.add(DEV, {DEVICE_IFACE: {"Connected": True, "ServicesResolved": True}})
         self.assertIn(DEVICE_IFACE, mirror.objects[DEV])
+
+
+class SerialWriterTest(unittest.TestCase):
+    """BlueZ answers InProgress to a write that starts while another write on the characteristic is
+    pending. The writer must hold the next write until the answer of the previous one."""
+
+    def setUp(self) -> None:
+        self.started: list[bytes] = []
+        self.answers: list[tuple[object, object]] = []  # (on_done, on_error) of the writes in flight
+        self.errors: list[Exception] = []
+        self.writer = SerialWriter(self._write, on_error=self.errors.append)
+
+    def _write(self, data: bytes, on_done: object, on_error: object) -> None:
+        self.started.append(data)
+        self.answers.append((on_done, on_error))
+
+    def test_second_write_waits_for_the_answer_of_the_first(self) -> None:
+        self.writer.send(b"a")
+        self.writer.send(b"b")
+        self.assertEqual(self.started, [b"a"])
+        self.answers.pop(0)[0]()
+        self.assertEqual(self.started, [b"a", b"b"])
+
+    def test_writes_are_sent_in_order_one_at_a_time(self) -> None:
+        for item in (b"1", b"2", b"3"):
+            self.writer.send(item)
+        self.assertEqual(self.started, [b"1"])
+        self.answers.pop(0)[0]()
+        self.answers.pop(0)[0]()
+        self.assertEqual(self.started, [b"1", b"2", b"3"])
+        self.assertEqual(self.writer.pending, 1)
+
+    def test_a_failed_write_is_reported_and_the_queue_goes_on(self) -> None:
+        self.writer.send(b"a")
+        self.writer.send(b"b")
+        self.answers.pop(0)[1](RuntimeError("In Progress"))
+        self.assertEqual([str(exc) for exc in self.errors], ["In Progress"])
+        self.assertEqual(self.started, [b"a", b"b"])
+
+    def test_an_idle_writer_starts_at_once(self) -> None:
+        self.writer.send(b"a")
+        self.answers.pop(0)[0]()
+        self.writer.send(b"b")
+        self.assertEqual(self.started, [b"a", b"b"])
+        self.assertEqual(self.writer.pending, 1)
 
 
 if __name__ == "__main__":

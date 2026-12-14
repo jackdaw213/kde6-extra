@@ -23,7 +23,7 @@ from PySide6.QtQml import QQmlEngine, QQmlExpression  # noqa: E402
 from zmkeditor.app import load_window  # noqa: E402
 from zmkeditor.backend import EditorBackend  # noqa: E402
 
-from .fakes import FakeBus, FakeDaemon  # noqa: E402
+from .fakes import FakeBus, FakeDaemon, two_combos  # noqa: E402
 
 WARNINGS: list[str] = []
 WALK = """
@@ -52,7 +52,7 @@ class QmlSmokeTest(unittest.TestCase):
 
     def setUp(self) -> None:
         WARNINGS.clear()
-        self.daemon = FakeDaemon()
+        self.daemon = FakeDaemon(combos=two_combos())
         self.bus = FakeBus(self.daemon)
         self.backend = EditorBackend(self.bus)  # type: ignore[arg-type]
         self.engine = QQmlEngine()
@@ -144,6 +144,59 @@ class QmlSmokeTest(unittest.TestCase):
         dialog = self.root.findChildren(QObject, "removeDialog")[0]
         self.assertTrue(dialog.property("opened"))
         self.assertEqual(len(self.backend.layers), 4)
+
+    def test_combos_tab_lists_two_combos_with_the_keymap_hidden(self) -> None:
+        self.assertEqual(self.ask('walk(contentItem, "editorRow", [])[0].visible'), True)
+        self.backend.selectPage("combos")
+        self._settle(lambda: self.ask('walk(contentItem, "combosPage", []).length') == 1)
+        self.assertEqual(self.ask('walk(contentItem, "editorRow", [])[0].visible'), False)
+        self.assertEqual(self.ask('walk(contentItem, "comboRow", []).length'), 2)
+        self.assertTrue(self.ask('walk(contentItem, "comboRow", [])[1].text').endswith("  \u2192  A"))
+        self.assertEqual(self.ask('walk(contentItem, "comboCount", [])[0].text'), "2 of 64")
+        self.assertEqual(self.ask('walk(contentItem, "comboEditor", [])[0].visible'), False)
+        self.assertEqual(self.ask('walk(header, "combosTab", [])[0].visible'), True)
+
+    def test_editing_a_combo_marks_its_keys_and_saves_the_change(self) -> None:
+        self.backend.selectPage("combos")
+        self.backend.editCombo(0)
+        self._settle(lambda: self.ask('walk(contentItem, "comboEditor", [])[0].visible') is True)
+        self.assertEqual(self.ask('walk(contentItem, "comboTitle", [])[0].text'), "Combo 0")
+        self.assertEqual(self.ask('walk(contentItem, "comboKeysLabel", [])[0].text'), "Keys picked: 2 (2 to 4)")
+        marked = 'walk(walk(contentItem, "comboBoard", [])[0], "keyCap", []).filter(function (c) { return c.marked; })'
+        self.assertEqual(self.ask(f"{marked}.length"), 2)
+        self.backend.toggleComboKey(5)
+        self._settle(lambda: self.ask(f"{marked}.length") == 3)
+        self.assertEqual(self.ask('walk(contentItem, "comboKeysLabel", [])[0].text'), "Keys picked: 3 (2 to 4)")
+        self.act('walk(contentItem, "comboLayer1", [])[0].click()')
+        self._settle(lambda: self.backend.comboDraft["layersMask"] == 2)
+        self._settle(lambda: self.ask('walk(contentItem, "saveComboButton", [])[0].enabled') is True)
+        self.act('walk(contentItem, "saveComboButton", [])[0].click()')
+        self._settle(lambda: self.backend.canWrite and not self.backend.comboDraft["active"])
+        writes = [call for call in self.daemon.write_calls() if call[0] == "SetCombo"]
+        self.assertEqual(len(writes), 1)
+        body = json.loads(writes[0][1][0][1])
+        self.assertEqual((body["index"], body["keyPositions"], body["layers"]), (0, [0, 1, 5], 2))
+        self.assertEqual(self.ask('walk(contentItem, "comboEditor", [])[0].visible'), False)
+        self.app.processEvents()
+        self.assertEqual(WARNINGS, [])
+
+    def test_delete_button_asks_first(self) -> None:
+        self.backend.selectPage("combos")
+        self.backend.editCombo(5)
+        self._settle(lambda: self.ask('walk(contentItem, "deleteComboButton", [])[0].enabled') is True)
+        self.act('walk(contentItem, "deleteComboButton", [])[0].click()')
+        dialog = self.root.findChildren(QObject, "deleteComboDialog")[0]
+        self.assertTrue(dialog.property("opened"))
+        self.assertEqual(self.backend.comboDraft["index"], 5)
+        self.assertEqual(len(self.backend.combos), 2)
+
+    def test_old_firmware_hides_the_combos_tab(self) -> None:
+        self.daemon.combos_supported = False
+        self.backend.reload()
+        self._settle(lambda: self.backend.status == "ready")
+        self.assertEqual(self.ask('walk(header, "combosTab", [])[0].visible'), False)
+        self.backend.selectPage("combos")
+        self.assertEqual(self.backend.page, "keymap")
 
     def test_no_qml_warnings(self) -> None:
         self.backend.selectKey(54)

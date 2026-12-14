@@ -11,6 +11,13 @@ from . import messages as m
 from .session import Snapshot
 
 OK_REPLY: dict[str, Any] = {"ok": True}
+INT32_MIN = -(1 << 31)
+INT32_MAX = (1 << 31) - 1
+UINT32_MAX = (1 << 32) - 1
+
+
+class BadArgument(ValueError):
+    """A value from a D-Bus caller that the daemon does not accept. The message names the field."""
 
 
 def keymap(km: m.Keymap) -> dict[str, Any]:
@@ -100,8 +107,104 @@ def lock_name(state: m.LockState | None) -> str | None:
     return state.name if state is not None else None
 
 
+# --- combos (fork subsystem 6) ----------------------------------------------
+
+
+def combos(value: m.Combos | None) -> dict[str, Any]:
+    """The GetCombos reply. supported is false when the firmware has no combos subsystem."""
+    if value is None:
+        return {"supported": False, "combos": [], "maxCombos": 0, "maxKeysPerCombo": 0}
+    return {
+        "supported": True,
+        "combos": [combo_entry(entry) for entry in value.combos],
+        "maxCombos": value.max_combos,
+        "maxKeysPerCombo": value.max_keys_per_combo,
+    }
+
+
+def combo_entry(entry: m.ComboEntry) -> dict[str, Any]:
+    combo = entry.combo if entry.combo is not None else m.Combo()
+    return {"index": entry.index, **combo_fields(combo)}
+
+
+def combo_fields(combo: m.Combo) -> dict[str, Any]:
+    binding = combo.binding if combo.binding is not None else m.BehaviorBinding()
+    return {
+        "keyPositions": list(combo.key_positions),
+        "layers": combo.layers,
+        "binding": {
+            "behaviorId": binding.behavior_id,
+            "param1": binding.param1,
+            "param2": binding.param2,
+        },
+        "timeoutMs": combo.timeout_ms,
+        "requirePriorIdleMs": combo.require_prior_idle_ms,
+        "slowRelease": combo.slow_release,
+    }
+
+
+def combo_added(details: m.AddComboResponseDetails) -> dict[str, Any]:
+    return {"index": details.index}
+
+
+def parse_json_text(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise BadArgument(f"not JSON: {exc}") from exc
+
+
+def indexed_combo_from_json(data: object) -> tuple[int, m.Combo]:
+    """The SetCombo argument: a combo object with its slot index."""
+    if not isinstance(data, dict):
+        raise BadArgument("the combo must be a JSON object")
+    index = _int(data.get("index"), "index", 0, UINT32_MAX)
+    return index, combo_from_json(data)
+
+
+def combo_from_json(data: object) -> m.Combo:
+    """A combo object as the editor sends it. An index key is not read here (AddCombo ignores it)."""
+    if not isinstance(data, dict):
+        raise BadArgument("the combo must be a JSON object")
+    positions = data.get("keyPositions")
+    if not isinstance(positions, list):
+        raise BadArgument("keyPositions must be a list")
+    binding = data.get("binding")
+    if not isinstance(binding, dict):
+        raise BadArgument("binding must be a JSON object")
+    return m.Combo(
+        key_positions=[_int(p, f"keyPositions[{n}]", 0, INT32_MAX) for n, p in enumerate(positions)],
+        layers=_int(data.get("layers"), "layers", 0, UINT32_MAX),
+        binding=m.BehaviorBinding(
+            behavior_id=_int(binding.get("behaviorId"), "binding.behaviorId", INT32_MIN, INT32_MAX),
+            param1=_int(binding.get("param1"), "binding.param1", 0, UINT32_MAX),
+            param2=_int(binding.get("param2"), "binding.param2", 0, UINT32_MAX),
+        ),
+        timeout_ms=_int(data.get("timeoutMs"), "timeoutMs", -1, INT32_MAX),
+        require_prior_idle_ms=_int(
+            data.get("requirePriorIdleMs"), "requirePriorIdleMs", -1, INT32_MAX
+        ),
+        slow_release=_bool(data.get("slowRelease"), "slowRelease"),
+    )
+
+
+def _int(value: object, name: str, low: int, high: int) -> int:
+    if type(value) is not int:
+        raise BadArgument(f"{name} must be an integer")
+    if not low <= value <= high:
+        raise BadArgument(f"{name} must be from {low} to {high}")
+    return value
+
+
+def _bool(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise BadArgument(f"{name} must be true or false")
+    return value
+
+
 def dump_summary(snapshot: Snapshot) -> dict[str, Any]:
     return {
+        "combos": _combo_summary(snapshot.combos),
         "device": {"name": snapshot.device_name, "serialNumber": snapshot.serial.hex()},
         "lockState": lock_name(snapshot.lock_state),
         "unsavedChanges": snapshot.unsaved,
@@ -127,6 +230,17 @@ def dump_summary(snapshot: Snapshot) -> dict[str, Any]:
     }
 
 
+def _combo_summary(value: m.Combos | None) -> dict[str, Any]:
+    if value is None:
+        return {"supported": False}
+    return {
+        "supported": True,
+        "count": len(value.combos),
+        "maxCombos": value.max_combos,
+        "maxKeysPerCombo": value.max_keys_per_combo,
+    }
+
+
 def backup_document(snapshot: Snapshot, timestamp: str) -> dict[str, Any]:
     return {
         "timestamp": timestamp,
@@ -136,6 +250,7 @@ def backup_document(snapshot: Snapshot, timestamp: str) -> dict[str, Any]:
         "physicalLayouts": layouts(snapshot.layouts),
         "keymap": keymap(snapshot.keymap),
         "behaviors": behaviors(snapshot.behaviors),
+        "combos": combos(snapshot.combos),
     }
 
 

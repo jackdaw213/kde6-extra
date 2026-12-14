@@ -1,14 +1,10 @@
-"""ZMK Studio message classes (schema: docs/proto/upstream/*.proto).
+"""ZMK Studio message classes (schema: docs/proto/upstream/*.proto, docs/proto/fork/*.proto).
 
 Names and field numbers follow the .proto files. Oneof members and message
 fields default to None. Scalars default to their proto3 value.
 
-Not implemented yet: fork subsystem 6 (docs/proto/fork/combos.proto). To add it,
-add the combos classes here and a field `combos` (number 6, oneof="subsystem"
-for the requests and notifications, oneof="type" for the response) to
-StudioRequest, RequestResponse and StudioNotification. The codec does not
-change. The fork also adds behaviors = 4 to Notification; it is skipped as an
-unknown field until a phase needs it.
+The fork subsystem 6 (combos, docs/proto/fork/combos.proto) is in the "combos" section.
+The fork also adds behaviors = 4 to Notification; it is skipped as an unknown field.
 """
 
 from dataclasses import dataclass
@@ -424,7 +420,154 @@ class KeymapNotification:
     unsaved_changes_status_changed: bool | None = pb(1, Kind.BOOL, oneof="notification_type")
 
 
-# --- studio.proto (upstream) ------------------------------------------------
+# --- combos.proto (fork, subsystem 6) ---------------------------------------
+
+
+class SetComboResult(IntEnum):
+    """The enum that SetCombo answers with (the fork names it SetComboResponse)."""
+
+    OK = 0
+    INVALID_LOCATION = 1
+    INVALID_BEHAVIOR = 2
+    INVALID_PARAMETERS = 3
+
+
+class AddComboErrorCode(IntEnum):
+    OK = 0
+    GENERIC = 1
+    NO_SPACE = 2
+    INVALID_PARAMETERS = 3
+
+
+class RemoveComboErrorCode(IntEnum):
+    OK = 0
+    GENERIC = 1
+    INVALID_INDEX = 2
+
+
+@dataclass
+class Combo:
+    """key_positions are physical key positions. layers is a bit mask of layer IDs (0 = all layers).
+    timeout_ms and require_prior_idle_ms are sint32; -1 means disabled or the default."""
+
+    key_positions: list[int] = pb(1, Kind.INT32, repeated=True)
+    layers: int = pb(2, Kind.UINT32)
+    binding: BehaviorBinding | None = pb(3, Kind.MESSAGE, message=BehaviorBinding)
+    timeout_ms: int = pb(4, Kind.SINT32)
+    require_prior_idle_ms: int = pb(5, Kind.SINT32)
+    slow_release: bool = pb(6, Kind.BOOL)
+
+
+@dataclass
+class ComboEntry:
+    index: int = pb(1, Kind.UINT32)
+    combo: Combo | None = pb(2, Kind.MESSAGE, message=Combo)
+
+
+@dataclass
+class Combos:
+    combos: list[ComboEntry] = pb(1, Kind.MESSAGE, message=ComboEntry, repeated=True)
+    max_combos: int = pb(2, Kind.UINT32)
+    max_keys_per_combo: int = pb(3, Kind.UINT32)
+
+
+@dataclass
+class SetComboRequest:
+    index: int = pb(1, Kind.UINT32)
+    combo: Combo | None = pb(2, Kind.MESSAGE, message=Combo)
+
+
+@dataclass
+class AddComboRequest:
+    combo: Combo | None = pb(1, Kind.MESSAGE, message=Combo)
+
+
+@dataclass
+class AddComboResponseDetails:
+    index: int = pb(1, Kind.UINT32)
+    combo: Combo | None = pb(2, Kind.MESSAGE, message=Combo)
+
+
+@dataclass
+class AddComboResponse:
+    ok: AddComboResponseDetails | None = pb(
+        1, Kind.MESSAGE, message=AddComboResponseDetails, oneof="result"
+    )
+    err: AddComboErrorCode | None = pb(2, Kind.ENUM, enum_type=AddComboErrorCode, oneof="result")
+
+
+@dataclass
+class RemoveComboRequest:
+    index: int = pb(1, Kind.UINT32)
+
+
+@dataclass
+class RemoveComboOk:
+    """Empty message: the combo was removed."""
+
+
+@dataclass
+class RemoveComboResponse:
+    ok: RemoveComboOk | None = pb(1, Kind.MESSAGE, message=RemoveComboOk, oneof="result")
+    err: RemoveComboErrorCode | None = pb(
+        2, Kind.ENUM, enum_type=RemoveComboErrorCode, oneof="result"
+    )
+
+
+@dataclass
+class CombosSaveChangesResponse:
+    """Same wire shape as the keymap SaveChangesResponse; the fork declares its own message."""
+
+    ok: bool | None = pb(1, Kind.BOOL, oneof="result")
+    err: SaveChangesErrorCode | None = pb(
+        2, Kind.ENUM, enum_type=SaveChangesErrorCode, oneof="result"
+    )
+
+
+@dataclass
+class CombosRequest:
+    get_combos: bool | None = pb(1, Kind.BOOL, oneof="request_type")
+    set_combo: SetComboRequest | None = pb(
+        2, Kind.MESSAGE, message=SetComboRequest, oneof="request_type"
+    )
+    check_unsaved_changes: bool | None = pb(3, Kind.BOOL, oneof="request_type")
+    save_changes: bool | None = pb(4, Kind.BOOL, oneof="request_type")
+    discard_changes: bool | None = pb(5, Kind.BOOL, oneof="request_type")
+    add_combo: AddComboRequest | None = pb(
+        6, Kind.MESSAGE, message=AddComboRequest, oneof="request_type"
+    )
+    remove_combo: RemoveComboRequest | None = pb(
+        7, Kind.MESSAGE, message=RemoveComboRequest, oneof="request_type"
+    )
+
+
+@dataclass
+class CombosResponse:
+    get_combos: Combos | None = pb(1, Kind.MESSAGE, message=Combos, oneof="response_type")
+    set_combo: SetComboResult | None = pb(
+        2, Kind.ENUM, enum_type=SetComboResult, oneof="response_type"
+    )
+    check_unsaved_changes: bool | None = pb(3, Kind.BOOL, oneof="response_type")
+    save_changes: CombosSaveChangesResponse | None = pb(
+        4, Kind.MESSAGE, message=CombosSaveChangesResponse, oneof="response_type"
+    )
+    discard_changes: bool | None = pb(5, Kind.BOOL, oneof="response_type")
+    add_combo: AddComboResponse | None = pb(
+        6, Kind.MESSAGE, message=AddComboResponse, oneof="response_type"
+    )
+    remove_combo: RemoveComboResponse | None = pb(
+        7, Kind.MESSAGE, message=RemoveComboResponse, oneof="response_type"
+    )
+
+
+@dataclass
+class CombosNotification:
+    unsaved_changes_status_changed: bool | None = pb(
+        1, Kind.BOOL, oneof="notification_type"
+    )
+
+
+# --- studio.proto (upstream, plus combos = 6) -------------------------------
 
 
 @dataclass
@@ -435,6 +578,7 @@ class StudioRequest:
         4, Kind.MESSAGE, message=BehaviorsRequest, oneof="subsystem"
     )
     keymap: KeymapRequest | None = pb(5, Kind.MESSAGE, message=KeymapRequest, oneof="subsystem")
+    combos: CombosRequest | None = pb(6, Kind.MESSAGE, message=CombosRequest, oneof="subsystem")
 
 
 @dataclass
@@ -446,6 +590,7 @@ class RequestResponse:
         4, Kind.MESSAGE, message=BehaviorsResponse, oneof="subsystem"
     )
     keymap: KeymapResponse | None = pb(5, Kind.MESSAGE, message=KeymapResponse, oneof="subsystem")
+    combos: CombosResponse | None = pb(6, Kind.MESSAGE, message=CombosResponse, oneof="subsystem")
 
 
 @dataclass
@@ -455,6 +600,9 @@ class StudioNotification:
     )
     keymap: KeymapNotification | None = pb(
         5, Kind.MESSAGE, message=KeymapNotification, oneof="subsystem"
+    )
+    combos: CombosNotification | None = pb(
+        6, Kind.MESSAGE, message=CombosNotification, oneof="subsystem"
     )
 
 

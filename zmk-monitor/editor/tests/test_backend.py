@@ -30,14 +30,14 @@ class EditorBackendTest(unittest.TestCase):
 
 
 class LoadTest(EditorBackendTest):
-    def test_start_reads_four_things_and_shows_the_fixture(self) -> None:
+    def test_start_reads_five_things_and_shows_the_fixture(self) -> None:
         backend, bus, daemon = self.make()
         backend.reload()
         self.assertEqual(backend.status, "loading")
-        self.assertEqual(bus.deliver(), 4)
+        self.assertEqual(bus.deliver(), 5)
         self.assertEqual(
             [method for method, _ in daemon.calls],
-            ["GetState", "GetPhysicalLayouts", "GetKeymap", "GetBehaviors"],
+            ["GetState", "GetPhysicalLayouts", "GetKeymap", "GetBehaviors", "GetCombos"],
         )
         self.assertEqual(backend.status, "ready")
         self.assertEqual(backend.deviceName, "Sofle")
@@ -78,7 +78,7 @@ class LoadTest(EditorBackendTest):
         backend, bus, daemon = self.make()
         backend.reload()
         backend.reload()
-        self.assertEqual(bus.deliver(), 8)
+        self.assertEqual(bus.deliver(), 10)
         self.assertEqual(backend.status, "ready")
         self.assertEqual(len(backend.keyLabels), 60)
 

@@ -93,6 +93,17 @@ def change_param2(draft: Draft, value: int) -> Draft:
     return replace(draft, param2=value)
 
 
+def set_param(
+    draft: Draft, behavior: model.Behavior | None, slot: int, value: int, layers: Sequence[model.Layer]
+) -> Draft:
+    """Set parameter 1 (with the metadata of the behavior) or parameter 2."""
+    if slot != 1:
+        return change_param2(draft, value)
+    if behavior is None:
+        return replace(draft, param1=value)
+    return change_param1(draft, behavior, value, layers)
+
+
 def change_hid(draft: Draft, slot: int, usage: int, modifiers: int) -> Draft:
     """Set a HID parameter from a usage and the modifier bits."""
     value = compose(usage, modifiers)

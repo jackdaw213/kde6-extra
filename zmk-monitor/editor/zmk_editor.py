@@ -38,6 +38,7 @@ def probe_summary(backend: EditorBackend) -> dict[str, object]:
         "layers": [layer["name"] for layer in backend.layers],
         "keyCount": backend.keyCount,
         "firstKeys": [label["text"] for label in backend.keyLabels[:4]],
+        "combos": {"supported": backend.combosSupported, "count": len(backend.combos)},
     }
 
 

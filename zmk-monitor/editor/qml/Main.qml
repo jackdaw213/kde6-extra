@@ -19,6 +19,7 @@ ApplicationWindow {
     property bool closeConfirmed: false
     property bool closeAfterWrite: false
     property string notice: ""
+    property int comboToDelete: -1
 
     objectName: "editorWindow"
     width: 1180
@@ -74,6 +75,30 @@ ApplicationWindow {
             Label {
                 objectName: "connectionLabel"
                 text: window.backend.connected ? "Connected" : "Not connected"
+            }
+            TabBar {
+                id: pageTabs
+
+                objectName: "pageTabs"
+                Layout.preferredWidth: 220
+
+                Binding {
+                    target: pageTabs
+                    property: "currentIndex"
+                    value: window.backend.page === "combos" ? 1 : 0
+                }
+
+                onCurrentIndexChanged: window.backend.selectPage(pageTabs.currentIndex === 1 ? "combos" : "keymap")
+
+                TabButton {
+                    objectName: "keymapTab"
+                    text: "Keymap"
+                }
+                TabButton {
+                    objectName: "combosTab"
+                    text: "Combos"
+                    visible: window.backend.combosSupported
+                }
             }
             Item {
                 Layout.fillWidth: true
@@ -169,7 +194,7 @@ ApplicationWindow {
 
         LayerBar {
             objectName: "layerBar"
-            visible: window.ready
+            visible: window.ready && window.backend.page === "keymap"
             Layout.fillWidth: true
             backend: window.backend
             onRemoveRequested: removeDialog.open()
@@ -177,7 +202,7 @@ ApplicationWindow {
 
         RowLayout {
             objectName: "editorRow"
-            visible: window.ready
+            visible: window.ready && window.backend.page === "keymap"
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 8
@@ -187,6 +212,10 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 backend: window.backend
+                selectedIndex: window.backend.selectedKey
+                onKeyTapped: function (index) {
+                    window.backend.selectKey(index)
+                }
             }
             BindingPanel {
                 objectName: "bindingPanel"
@@ -194,8 +223,58 @@ ApplicationWindow {
                 Layout.preferredWidth: 340
                 Layout.fillHeight: true
                 backend: window.backend
+                draft: window.backend.draft
+                heading: "Key " + window.backend.draft.keyIndex
+                onBehaviorChosen: function (behaviorId) {
+                    window.backend.setDraftBehavior(behaviorId)
+                }
+                onParamChosen: function (slot, value) {
+                    window.backend.setDraftParam(slot, value)
+                }
+                onHidChosen: function (slot, usage, modifiers) {
+                    window.backend.setDraftHid(slot, usage, modifiers)
+                }
+                onApplyRequested: window.backend.applyBinding()
+                onCloseRequested: window.backend.clearSelection()
             }
         }
+
+        Loader {
+            objectName: "combosLoader"
+            active: window.ready && window.backend.page === "combos"
+            visible: active
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            sourceComponent: combosComponent
+        }
+    }
+
+    Component {
+        id: combosComponent
+
+        CombosPage {
+            backend: window.backend
+            onDeleteRequested: function (index) {
+                window.comboToDelete = index
+                deleteComboDialog.open()
+            }
+        }
+    }
+
+    Dialog {
+        id: deleteComboDialog
+
+        objectName: "deleteComboDialog"
+        title: "Delete combo"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        standardButtons: Dialog.Yes | Dialog.No
+
+        Label {
+            text: "Delete combo " + window.comboToDelete + "? The keyboard removes it when you save."
+        }
+
+        onAccepted: window.backend.deleteCombo(window.comboToDelete)
     }
 
     Dialog {

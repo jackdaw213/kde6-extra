@@ -3,7 +3,7 @@
 Interface org.kde.zmkmonitor1. Complex values cross D-Bus as JSON strings.
 Methods that talk to the keyboard answer asynchronously. Errors use the
 name org.kde.zmkmonitor.Error; the message starts with a code word
-(NOT_CONNECTED, DEVICE_REFUSED, TIMEOUT, DISCONNECTED).
+(NOT_CONNECTED, DEVICE_REFUSED, TIMEOUT, DISCONNECTED, NOT_SUPPORTED, BAD_ARGUMENT).
 """
 
 import json
@@ -25,7 +25,14 @@ from gi.repository import GLib
 
 from . import config, games, kwin, policy, views
 from .bluez import BlueZMonitor
-from .session import CommandRefused, DeviceManager, DeviceSession, log_failure
+from .session import (
+    CommandRefused,
+    DeviceManager,
+    DeviceSession,
+    NotSupported,
+    PartsFailedError,
+    log_failure,
+)
 from .state import WAIT_TIMEOUT, StateBoard, auto_game_inputs, state_body
 from .studio import ConnectionLost, Scheduler, StudioError
 
@@ -91,13 +98,28 @@ class GLibScheduler:
 
 
 def _dbus_error(exc: BaseException) -> MonitorError:
+    code, text = _code_and_text(exc)
+    return MonitorError(f"{code}: {text}")
+
+
+def _code_and_text(exc: BaseException) -> tuple[str, str]:
+    """The error word that starts the D-Bus message, and the text after it."""
+    if isinstance(exc, PartsFailedError):
+        cause = next(iter(exc.failed.values()))
+        return _code_and_text(cause)[0], str(exc)
     if isinstance(exc, StudioError):
-        return MonitorError(f"DEVICE_REFUSED: {exc.code}")
+        if exc.code == "RPC_NOT_FOUND":
+            return "NOT_SUPPORTED", "the keyboard firmware has no such feature (RPC_NOT_FOUND)"
+        return "DEVICE_REFUSED", exc.code
+    if isinstance(exc, NotSupported):
+        return "NOT_SUPPORTED", str(exc)
+    if isinstance(exc, views.BadArgument):
+        return "BAD_ARGUMENT", str(exc)
     if isinstance(exc, TimeoutError):
-        return MonitorError(f"TIMEOUT: {exc}")
+        return "TIMEOUT", str(exc)
     if isinstance(exc, ConnectionLost):
-        return MonitorError(f"DISCONNECTED: {exc}")
-    return MonitorError(f"{type(exc).__name__}: {exc}")
+        return "DISCONNECTED", str(exc)
+    return type(exc).__name__, str(exc)
 
 
 def _finish(
@@ -306,11 +328,50 @@ class MonitorService(dbus.service.Object):
 
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s", async_callbacks=_ASYNC)
     def SaveChanges(self, reply_handler: Callable[[str], None], error_handler: Callable[..., None]) -> None:
+        """Save the keymap and the combos. On a failure the message names each part."""
         self._with_session(lambda s: s.save_changes(), _ok, reply_handler, error_handler)
 
     @dbus.service.method(INTERFACE, in_signature="", out_signature="s", async_callbacks=_ASYNC)
     def DiscardChanges(self, reply_handler: Callable[[str], None], error_handler: Callable[..., None]) -> None:
+        """Discard the unsaved keymap and combo changes. On a failure the message names each part."""
         self._with_session(lambda s: s.discard_changes(), _ok, reply_handler, error_handler)
+
+    # --- combos (fork subsystem 6) -------------------------------------------
+
+    @dbus.service.method(INTERFACE, in_signature="", out_signature="s", async_callbacks=_ASYNC)
+    def GetCombos(self, reply_handler: Callable[[str], None], error_handler: Callable[..., None]) -> None:
+        self._with_session(
+            lambda s: s.combos(), lambda value: _text(views.combos(value)), reply_handler, error_handler
+        )
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", async_callbacks=_ASYNC)
+    def SetCombo(self, combo_json: str, reply_handler: Callable[[str], None], error_handler: Callable[..., None]) -> None:
+        """combo_json is a combo object with its slot "index". RAM only until SaveChanges."""
+        try:
+            index, combo = views.indexed_combo_from_json(views.parse_json_text(combo_json))
+        except views.BadArgument as exc:
+            error_handler(_dbus_error(exc))
+            return
+        self._with_session(lambda s: s.set_combo(index, combo), _ok, reply_handler, error_handler)
+
+    @dbus.service.method(INTERFACE, in_signature="s", out_signature="s", async_callbacks=_ASYNC)
+    def AddCombo(self, combo_json: str, reply_handler: Callable[[str], None], error_handler: Callable[..., None]) -> None:
+        """combo_json is a combo object. The keyboard picks the lowest free slot. Replies {index}."""
+        try:
+            combo = views.combo_from_json(views.parse_json_text(combo_json))
+        except views.BadArgument as exc:
+            error_handler(_dbus_error(exc))
+            return
+        self._with_session(
+            lambda s: s.add_combo(combo),
+            lambda details: _text(views.combo_added(details)),
+            reply_handler,
+            error_handler,
+        )
+
+    @dbus.service.method(INTERFACE, in_signature="u", out_signature="s", async_callbacks=_ASYNC)
+    def RemoveCombo(self, index: int, reply_handler: Callable[[str], None], error_handler: Callable[..., None]) -> None:
+        self._with_session(lambda s: s.remove_combo(int(index)), _ok, reply_handler, error_handler)
 
 
 def run_service(*, use_kwin: bool = True) -> int:

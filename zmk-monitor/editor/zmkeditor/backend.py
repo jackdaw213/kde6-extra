@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 
 from . import backup, binding, geometry, hid_picker, labels, layers, model
+from . import combos as combo_model
 from .binding import Draft
 from .texts import (
     DAEMON_MISSING,
@@ -36,6 +37,10 @@ if TYPE_CHECKING:
     from .dbus_bus import DaemonBus
 
 UNREADY_TEXT = "The keyboard data is not loaded. Press Reload."
+NOT_AVAILABLE_TEXT = "Combo editing is not available on this keyboard."
+PAGE_KEYMAP = "keymap"
+PAGE_COMBOS = "combos"
+Refresh = Callable[[Callable[[], None]], None]  # reads the data again, then calls the function
 
 
 class EditorBackend(QObject):
@@ -44,6 +49,8 @@ class EditorBackend(QObject):
     keysChanged = Signal()  # keyLabels, keyCount, behaviorChoices
     draftChanged = Signal()  # selectedKey, draft
     operationDone = Signal(str, bool, str)  # operation name, ok, message
+    pageChanged = Signal()  # page
+    combosChanged = Signal()  # combosSupported, combos, maxCombos, maxKeysPerCombo, canAddCombo, comboDraft, comboBinding
 
     def __init__(self, bus: "DaemonBus", parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -72,6 +79,10 @@ class EditorBackend(QObject):
         self._pending: dict[str, Any] = {}
         self._failures: list[BusError] = []
         self._remaining = 0
+        self._page = PAGE_KEYMAP
+        self._combos_raw: dict[str, Any] = {}
+        self._combos = combo_model.Combos(supported=False, combos=(), max_combos=0, max_keys=0)
+        self._combo_draft: combo_model.Draft | None = None
         bus.stateChanged.connect(self._on_state_changed)
         bus.ownerChanged.connect(self._on_owner_changed)
 
@@ -154,11 +165,53 @@ class EditorBackend(QObject):
 
     @Property(dict, notify=draftChanged)
     def draft(self) -> dict[str, Any]:
-        return self._draft_view()
+        return self._binding_view(self._draft)
 
     @Property(list, constant=True)
     def hidModifiers(self) -> list[dict[str, Any]]:
         return [{"name": name, "bit": bit} for name, bit in hid_picker.MODIFIERS]
+
+    @Property(str, notify=pageChanged)
+    def page(self) -> str:
+        return self._page
+
+    @Property(bool, notify=combosChanged)
+    def combosSupported(self) -> bool:
+        return self._combos.supported
+
+    @Property(int, notify=combosChanged)
+    def maxCombos(self) -> int:
+        return self._combos.max_combos
+
+    @Property(int, notify=combosChanged)
+    def maxKeysPerCombo(self) -> int:
+        return self._combos.max_keys
+
+    @Property(list, notify=combosChanged)
+    def combos(self) -> list[dict[str, Any]]:
+        layers_list = self._keymap.layers if self._keymap is not None else ()
+        bindings = self._current_bindings()
+        return [
+            combo_model.row(combo, bindings, self._behaviors, layers_list)
+            for combo in self._combos.combos
+        ]
+
+    @Property(bool, notify=combosChanged)
+    def canAddCombo(self) -> bool:
+        return (
+            self._can_write()
+            and self._combos.supported
+            and len(self._combos.combos) < self._combos.max_combos
+        )
+
+    @Property(dict, notify=combosChanged)
+    def comboDraft(self) -> dict[str, Any]:
+        return self._combo_draft_view()
+
+    @Property(dict, notify=combosChanged)
+    def comboBinding(self) -> dict[str, Any]:
+        draft = self._combo_draft
+        return self._binding_view(draft.output if draft is not None else None)
 
     # --- reads -------------------------------------------------------------
 
@@ -169,7 +222,7 @@ class EditorBackend(QObject):
         generation = self._generation
         self._failures = []
         self._pending = {}
-        self._remaining = 4
+        self._remaining = 5
         self._error = ""
         self._set_status(LOADING, "Reading the keyboard data.")
         calls = (
@@ -177,6 +230,7 @@ class EditorBackend(QObject):
             ("layouts", "GetPhysicalLayouts"),
             ("keymap", "GetKeymap"),
             ("behaviors", "GetBehaviors"),
+            ("combos", "GetCombos"),
         )
         for key, method in calls:
             self._bus.call(
@@ -207,7 +261,9 @@ class EditorBackend(QObject):
             layouts_raw = _object(self._pending["layouts"])
             keymap_raw = _object(self._pending["keymap"])
             behaviors_raw = _object(self._pending["behaviors"])
+            combos_raw = _object(self._pending["combos"])
             layouts = model.parse_layouts(layouts_raw)
+            combos_parsed = combo_model.parse(combos_raw)
             keymap = model.parse_keymap(keymap_raw)
             behaviors = model.parse_behaviors(behaviors_raw)
         except (KeyError, TypeError, ValueError) as exc:
@@ -217,6 +273,7 @@ class EditorBackend(QObject):
         self._layouts_raw, self._layouts = layouts_raw, layouts
         self._keymap_raw, self._keymap = keymap_raw, keymap
         self._behaviors_raw, self._behaviors = behaviors_raw, behaviors
+        self._combos_raw, self._combos = combos_raw, combos_parsed
         self._behavior_choices = sorted(
             ({"id": b.id, "name": b.display_name} for b in behaviors.values()),
             key=lambda choice: choice["name"].casefold(),
@@ -224,7 +281,9 @@ class EditorBackend(QObject):
         self._layer_index = min(self._layer_index, max(len(keymap.layers) - 1, 0))
         self._selected = -1
         self._draft = None
+        self._combo_draft = None
         self._render_keys()
+        self._apply_combo_list()
         # The status goes last: its signal tells listeners to read the new data.
         if self._connected:
             self._status, self._status_text = READY, ""
@@ -255,6 +314,7 @@ class EditorBackend(QObject):
             self.layersChanged.emit()
             self.keysChanged.emit()
             self.draftChanged.emit()
+            self.combosChanged.emit()
             done()
 
         def failed(error: BusError) -> None:
@@ -318,6 +378,7 @@ class EditorBackend(QObject):
         self.layersChanged.emit()
         self.keysChanged.emit()
         self.draftChanged.emit()
+        self.combosChanged.emit()
 
     @Slot(int)
     def selectKey(self, index: int) -> None:
@@ -347,15 +408,8 @@ class EditorBackend(QObject):
     def setDraftParam(self, slot: int, value: int) -> None:
         if self._draft is None or self._keymap is None:
             return
-        layers_list = self._keymap.layers
-        if slot == 1:
-            behavior = self._behaviors.get(self._draft.behavior_id)
-            if behavior is None:
-                self._draft = replace(self._draft, param1=value)
-            else:
-                self._draft = binding.change_param1(self._draft, behavior, value, layers_list)
-        else:
-            self._draft = binding.change_param2(self._draft, value)
+        behavior = self._behaviors.get(self._draft.behavior_id)
+        self._draft = binding.set_param(self._draft, behavior, slot, value, self._keymap.layers)
         self.draftChanged.emit()
 
     @Slot(int, int, int)
@@ -426,7 +480,7 @@ class EditorBackend(QObject):
                 ("u", draft.param2),
             ),
             unsaved=True,
-            refresh=True,
+            refresh=self._refresh_keymap,
         )
 
     @Slot()
@@ -435,7 +489,9 @@ class EditorBackend(QObject):
             if "index" in value:
                 self._layer_index = int(value["index"])
 
-        self._write("add layer", "AddLayer", (), unsaved=True, refresh=True, on_value=select_new)
+        self._write(
+            "add layer", "AddLayer", (), unsaved=True, refresh=self._refresh_keymap, on_value=select_new
+        )
 
     @Slot(int)
     def removeLayer(self, index: int) -> None:
@@ -447,7 +503,12 @@ class EditorBackend(QObject):
             self._layer_index = layers.index_after_remove(self._layer_index, index, remaining)
 
         self._write(
-            "remove layer", "RemoveLayer", (("u", index),), unsaved=True, refresh=True, on_value=keep_selection
+            "remove layer",
+            "RemoveLayer",
+            (("u", index),),
+            unsaved=True,
+            refresh=self._refresh_keymap,
+            on_value=keep_selection,
         )
 
     @Slot(int, int)
@@ -459,7 +520,12 @@ class EditorBackend(QObject):
             self._layer_index = layers.index_after_move(self._layer_index, start, dest)
 
         self._write(
-            "move layer", "MoveLayer", (("u", start), ("u", dest)), unsaved=True, refresh=True, on_value=follow
+            "move layer",
+            "MoveLayer",
+            (("u", start), ("u", dest)),
+            unsaved=True,
+            refresh=self._refresh_keymap,
+            on_value=follow,
         )
 
     @Slot(int, str)
@@ -476,16 +542,16 @@ class EditorBackend(QObject):
             "RenameLayer",
             (("u", layer.id), ("s", name.strip())),
             unsaved=True,
-            refresh=True,
+            refresh=self._refresh_keymap,
         )
 
     @Slot()
     def saveChanges(self) -> None:
-        self._write("save", "SaveChanges", (), unsaved=False, refresh=False)
+        self._write("save", "SaveChanges", (), unsaved=False, refresh=None)
 
     @Slot()
     def discardChanges(self) -> None:
-        self._write("discard", "DiscardChanges", (), unsaved=False, refresh=True)
+        self._write("discard", "DiscardChanges", (), unsaved=False, refresh=self._refresh_all)
 
     @Slot(str)
     def writeBackup(self, location: str) -> None:
@@ -503,6 +569,7 @@ class EditorBackend(QObject):
             physical_layouts=self._layouts_raw,
             keymap=self._keymap_raw,
             behaviors=self._behaviors_raw,
+            combos=self._combos_raw,
         )
         try:
             backup.write(path, document)
@@ -518,7 +585,7 @@ class EditorBackend(QObject):
         args: tuple[tuple[str, Any], ...],
         *,
         unsaved: bool,
-        refresh: bool,
+        refresh: Refresh | None,
         on_value: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         """Send one write. One write runs at a time. After a reply the keymap is read again if refresh is set."""
@@ -547,8 +614,8 @@ class EditorBackend(QObject):
                 self.layersChanged.emit()
                 self.operationDone.emit(operation, True, "")
 
-            if refresh:
-                self._refresh_keymap(finish)
+            if refresh is not None:
+                refresh(finish)
             else:
                 finish()
 
@@ -560,6 +627,234 @@ class EditorBackend(QObject):
             self.operationDone.emit(operation, False, problem.text)
 
         self._bus.call(method, args, reply, failed)
+
+    # --- pages and combos ----------------------------------------------------
+
+    @Slot(str)
+    def selectPage(self, page: str) -> None:
+        """Show the keymap or the combos. The combos page needs a firmware with combo editing."""
+        if page not in (PAGE_KEYMAP, PAGE_COMBOS) or page == self._page:
+            return
+        if page == PAGE_COMBOS and not self._combos.supported:
+            return
+        self._page = page
+        self._selected = -1
+        self._draft = None
+        self._combo_draft = None
+        self.pageChanged.emit()
+        self.draftChanged.emit()
+        self.combosChanged.emit()
+
+    @Slot()
+    def newCombo(self) -> None:
+        if not self._combo_page_ready():
+            self._set_error(NOT_AVAILABLE_TEXT)
+            return
+        self._combo_draft = combo_model.new_draft(self._default_output())
+        self.combosChanged.emit()
+
+    @Slot(int)
+    def editCombo(self, index: int) -> None:
+        if not self._combo_page_ready():
+            self._set_error(NOT_AVAILABLE_TEXT)
+            return
+        combo = self._find_combo(index)
+        if combo is None:
+            self._set_error(f"Combo {index} does not exist.")
+            return
+        self._combo_draft = combo_model.draft_from(combo)
+        self.combosChanged.emit()
+
+    @Slot()
+    def cancelCombo(self) -> None:
+        self._combo_draft = None
+        self.combosChanged.emit()
+
+    @Slot(int)
+    def toggleComboKey(self, position: int) -> None:
+        self._edit_combo(lambda draft: combo_model.toggle_key(draft, position))
+
+    @Slot(int)
+    def toggleComboLayer(self, layer_id: int) -> None:
+        self._edit_combo(lambda draft: combo_model.toggle_layer(draft, layer_id))
+
+    @Slot(int)
+    def setComboTimeout(self, milliseconds: int) -> None:
+        self._edit_combo(lambda draft: replace(draft, timeout_ms=milliseconds))
+
+    @Slot(int)
+    def setComboRequireIdle(self, milliseconds: int) -> None:
+        self._edit_combo(lambda draft: replace(draft, require_prior_idle_ms=milliseconds))
+
+    @Slot(bool)
+    def setComboSlowRelease(self, enabled: bool) -> None:
+        self._edit_combo(lambda draft: replace(draft, slow_release=bool(enabled)))
+
+    @Slot(int)
+    def setComboBehavior(self, behavior_id: int) -> None:
+        behavior = self._behaviors.get(behavior_id)
+        if behavior is None or self._keymap is None:
+            return
+        layers_list = self._keymap.layers
+        self._edit_combo(
+            lambda draft: replace(draft, output=binding.change_behavior(-1, behavior, layers_list))
+        )
+
+    @Slot(int, int)
+    def setComboParam(self, slot: int, value: int) -> None:
+        if self._keymap is None:
+            return
+        layers_list = self._keymap.layers
+
+        def change(draft: combo_model.Draft) -> combo_model.Draft:
+            behavior = self._behaviors.get(draft.output.behavior_id)
+            output = binding.set_param(draft.output, behavior, slot, value, layers_list)
+            return replace(draft, output=output)
+
+        self._edit_combo(change)
+
+    @Slot(int, int, int)
+    def setComboHid(self, slot: int, usage: int, modifiers: int) -> None:
+        self._edit_combo(
+            lambda draft: replace(draft, output=binding.change_hid(draft.output, slot, usage, modifiers))
+        )
+
+    @Slot()
+    def saveCombo(self) -> None:
+        draft = self._combo_draft
+        if draft is None:
+            self._set_error("Open a combo first.")
+            return
+        if self._keymap is None:
+            self._set_error(UNREADY_TEXT)
+            return
+        problems, output_problems = self._combo_problems(draft)
+        if problems or output_problems:
+            self._set_error(" ".join((*problems, *output_problems)))
+            return
+        method = "SetCombo" if draft.index is not None else "AddCombo"
+        text = json.dumps(combo_model.request_json(draft))
+        self._write(
+            "save combo",
+            method,
+            (("s", text),),
+            unsaved=True,
+            refresh=self._refresh_combos,
+            on_value=self._combo_saved,
+        )
+
+    @Slot(int)
+    def deleteCombo(self, index: int) -> None:
+        if self._find_combo(index) is None:
+            self._set_error(f"Combo {index} does not exist.")
+            return
+        self._write(
+            "delete combo",
+            "RemoveCombo",
+            (("u", index),),
+            unsaved=True,
+            refresh=self._refresh_combos,
+        )
+
+    def _combo_saved(self, _: dict[str, Any]) -> None:
+        self._combo_draft = None
+
+    def _combo_page_ready(self) -> bool:
+        return self._page == PAGE_COMBOS and self._combos.supported and self._keymap is not None
+
+    def _find_combo(self, index: int) -> combo_model.Combo | None:
+        return next((combo for combo in self._combos.combos if combo.index == index), None)
+
+    def _current_bindings(self) -> tuple[model.Binding, ...]:
+        layer = self._current_layer()
+        return layer.bindings if layer is not None else ()
+
+    def _default_output(self) -> binding.Draft:
+        """A new combo starts with Key Press, the usual output, or else with the first behavior."""
+        if self._keymap is None:
+            return binding.Draft(-1, 0, 0, 0)
+        behaviors = list(self._behaviors.values())
+        chosen = next((b for b in behaviors if b.display_name == labels.KEY_PRESS), None)
+        if chosen is None and behaviors:
+            chosen = behaviors[0]
+        if chosen is None:
+            return binding.Draft(-1, 0, 0, 0)
+        return binding.change_behavior(-1, chosen, self._keymap.layers)
+
+    def _combo_problems(
+        self, draft: combo_model.Draft
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The problems of the combo, and the problems of its output binding."""
+        if self._keymap is None:
+            return (UNREADY_TEXT,), ()
+        layers_list = self._keymap.layers
+        problems = combo_model.errors(
+            draft,
+            existing=self._combos.combos,
+            key_count=self.keyCount,
+            max_keys=self._combos.max_keys,
+            max_combos=self._combos.max_combos,
+            layers=layers_list,
+        )
+        output = binding.errors(self._behaviors.get(draft.output.behavior_id), draft.output, layers_list)
+        return problems, output
+
+    def _combo_draft_view(self) -> dict[str, Any]:
+        draft = self._combo_draft
+        if draft is None or self._keymap is None:
+            return combo_model.inactive_view()
+        problems, output_problems = self._combo_problems(draft)
+        return combo_model.draft_view(
+            draft,
+            layers=self._keymap.layers,
+            max_keys=self._combos.max_keys,
+            problems=problems,
+            valid=not problems and not output_problems,
+        )
+
+    def _edit_combo(self, change: Callable[[combo_model.Draft], combo_model.Draft]) -> None:
+        if self._combo_draft is None:
+            return
+        self._combo_draft = change(self._combo_draft)
+        self.combosChanged.emit()
+
+    def _refresh_combos(self, done: Callable[[], None]) -> None:
+        """Read the combo list. Replies for an older call are ignored."""
+        generation = self._generation
+
+        def reply(text: str) -> None:
+            if generation != self._generation:
+                return
+            try:
+                raw = _object(text)
+                parsed = combo_model.parse(raw)
+            except (KeyError, TypeError, ValueError) as exc:
+                self._set_status(ERROR, f"The daemon sent data that the editor does not understand: {exc}")
+                done()
+                return
+            self._combos_raw, self._combos = raw, parsed
+            self._apply_combo_list()
+            done()
+
+        def failed(error: BusError) -> None:
+            if generation == self._generation:
+                self._apply_problem(classify(error), as_status=False)
+            done()
+
+        self._bus.call("GetCombos", (), reply, failed)
+
+    def _refresh_all(self, done: Callable[[], None]) -> None:
+        self._refresh_keymap(lambda: self._refresh_combos(done))
+
+    def _apply_combo_list(self) -> None:
+        """Keep the editor consistent with a new combo list: a draft of a combo that is gone is closed."""
+        draft = self._combo_draft
+        if draft is not None and draft.index is not None and self._find_combo(draft.index) is None:
+            self._combo_draft = None
+        if not self._combos.supported and self._page == PAGE_COMBOS:
+            self._page = PAGE_KEYMAP
+            self.pageChanged.emit()
+        self.combosChanged.emit()
 
     # --- helpers -----------------------------------------------------------
 
@@ -589,8 +884,8 @@ class EditorBackend(QObject):
             return
         self._draft = binding.draft_from_binding(self._selected, layer.bindings[self._selected])
 
-    def _draft_view(self) -> dict[str, Any]:
-        if self._draft is None or self._keymap is None:
+    def _binding_view(self, draft: binding.Draft | None) -> dict[str, Any]:
+        if draft is None or self._keymap is None:
             return {
                 "active": False,
                 "keyIndex": -1,
@@ -600,7 +895,6 @@ class EditorBackend(QObject):
                 "errors": [],
                 "valid": False,
             }
-        draft = self._draft
         behavior = self._behaviors.get(draft.behavior_id)
         first, second = binding.controls(behavior, draft, self._keymap.layers)
         problems = binding.errors(behavior, draft, self._keymap.layers)

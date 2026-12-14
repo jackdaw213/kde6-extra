@@ -6,6 +6,7 @@ GattHostlink use python-dbus; the GLib main loop must be running.
 """
 
 import logging
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -141,6 +142,54 @@ def _uuid(props: Mapping[str, Any]) -> str:
     return str(props.get("UUID", "")).lower()
 
 
+class SerialWriter:
+    """Sends writes to one GATT characteristic, one at a time.
+
+    BlueZ answers org.bluez.Error.InProgress to a write that starts while another write on the same
+    characteristic is still pending. So the next write waits for the answer of the one in flight.
+    A write that fails goes to on_error, and the queue goes on. Pure: the bus call is the write
+    callable, which gets (data, on_done, on_error).
+    """
+
+    def __init__(
+        self,
+        write: Callable[[bytes, Callable[[], None], Callable[[Exception], None]], None],
+        *,
+        on_error: Callable[[Exception], None],
+    ) -> None:
+        self._write = write
+        self._on_error = on_error
+        self._queue: deque[bytes] = deque()
+        self._busy = False
+
+    @property
+    def pending(self) -> int:
+        """The writes that have no answer yet: the one in flight and the queued ones."""
+        return len(self._queue) + (1 if self._busy else 0)
+
+    def send(self, data: bytes) -> None:
+        self._queue.append(data)
+        if not self._busy:
+            self._start_next()
+
+    def _start_next(self) -> None:
+        data = self._queue.popleft()
+        self._busy = True
+        try:
+            self._write(data, self._finished, self._failed)
+        except Exception as exc:  # the bus refused the call itself
+            self._failed(exc)
+
+    def _finished(self) -> None:
+        self._busy = False
+        if self._queue:
+            self._start_next()
+
+    def _failed(self, exc: Exception) -> None:
+        self._on_error(exc)
+        self._finished()
+
+
 class GattHostlink:
     """The hostlink feed of one keyboard: STATE (read, notify) and COMMAND (write).
 
@@ -155,6 +204,7 @@ class GattHostlink:
         self.on_state: Callable[[bytes], None] | None = None
         self._state = dbus.Interface(bus.get_object(BLUEZ, paths.state_path), CHAR_IFACE)
         self._command = dbus.Interface(bus.get_object(BLUEZ, paths.command_path), CHAR_IFACE)
+        self._command_writer = SerialWriter(self._write_command, on_error=_log_write_error)
 
     def start(
         self,
@@ -186,11 +236,16 @@ class GattHostlink:
             self.on_state(value)
 
     def write_command(self, data: bytes) -> None:
+        self._command_writer.send(data)
+
+    def _write_command(
+        self, data: bytes, on_done: Callable[[], None], on_error: Callable[[Exception], None]
+    ) -> None:
         self._command.WriteValue(
             dbus.Array(data, signature="y"),
             {"type": "request"},
-            reply_handler=lambda: None,
-            error_handler=_log_write_error,
+            reply_handler=lambda *_: on_done(),
+            error_handler=on_error,
         )
 
 
@@ -212,6 +267,7 @@ class GattLink:
             GattHostlink(bus, device.hostlink) if device.hostlink is not None else None
         )
         self._char = dbus.Interface(bus.get_object(BLUEZ, device.char_path), CHAR_IFACE)
+        self._writer = SerialWriter(self._write_value, on_error=_log_write_error)
 
     def start(
         self, on_started: Callable[["GattLink"], None], on_failed: Callable[["GattLink"], None]
@@ -225,11 +281,16 @@ class GattLink:
         self._char.StartNotify(reply_handler=lambda: on_started(self), error_handler=failed)
 
     def send(self, data: bytes) -> None:
+        self._writer.send(data)
+
+    def _write_value(
+        self, data: bytes, on_done: Callable[[], None], on_error: Callable[[Exception], None]
+    ) -> None:
         self._char.WriteValue(
             dbus.Array(data, signature="y"),
             {"type": "request"},
-            reply_handler=lambda: None,
-            error_handler=_log_write_error,
+            reply_handler=lambda *_: on_done(),
+            error_handler=on_error,
         )
 
     def owns_char(self, char_path: str) -> bool:

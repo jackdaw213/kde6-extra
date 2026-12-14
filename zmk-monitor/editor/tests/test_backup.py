@@ -14,6 +14,7 @@ class BackupTest(unittest.TestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._dir.cleanup)
         self.fixture = load_fixture()
+        self.combos = {"supported": True, "combos": [], "maxCombos": 64, "maxKeysPerCombo": 4}
 
     def document(self, locked: bool | None = False) -> dict:
         return backup.document(
@@ -25,13 +26,23 @@ class BackupTest(unittest.TestCase):
             physical_layouts=self.fixture["physicalLayouts"],
             keymap=self.fixture["keymap"],
             behaviors=self.fixture["behaviors"],
+            combos=self.combos,
         )
 
     def test_document_has_the_cli_keys(self) -> None:
         document = self.document()
         self.assertEqual(
             set(document),
-            {"timestamp", "device", "lockState", "unsavedChanges", "physicalLayouts", "keymap", "behaviors"},
+            {
+                "timestamp",
+                "device",
+                "lockState",
+                "unsavedChanges",
+                "physicalLayouts",
+                "keymap",
+                "behaviors",
+                "combos",
+            },
         )
         self.assertEqual(document["lockState"], "UNLOCKED")
         self.assertEqual(self.document(None)["lockState"], None)
@@ -42,6 +53,7 @@ class BackupTest(unittest.TestCase):
         loaded = keymap_export.load_backup(path)
         self.assertEqual(loaded["keymap"], self.fixture["keymap"])
         self.assertEqual(loaded["behaviors"], self.fixture["behaviors"])
+        self.assertEqual(loaded["combos"], self.combos)
         repo_text = (DAEMON_DIR / "tests" / "data" / "sofle.keymap").read_text(encoding="utf-8")
         exported = keymap_export.export_keymap(loaded, repo_text)
         self.assertIn("default", exported)

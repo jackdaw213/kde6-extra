@@ -21,6 +21,7 @@ def document(
     physical_layouts: Mapping[str, Any],
     keymap: Mapping[str, Any],
     behaviors: Mapping[str, Any],
+    combos: Mapping[str, Any],
 ) -> dict[str, Any]:
     return {
         "timestamp": timestamp,
@@ -30,6 +31,7 @@ def document(
         "physicalLayouts": dict(physical_layouts),
         "keymap": dict(keymap),
         "behaviors": dict(behaviors),
+        "combos": dict(combos),
     }
 
 

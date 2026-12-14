@@ -1,6 +1,7 @@
 /*
  * Key picker for a hidUsage parameter: a search list of keyboard and consumer usages, and
  * one checkbox per modifier. The value is the usage with the modifier bits (bits 24-31).
+ * Each choice is reported as chosen(slot, usage, modifiers); the owner stores it.
  */
 pragma ComponentBehavior: Bound
 
@@ -13,6 +14,8 @@ ColumnLayout {
 
     required property var backend
     required property var control
+
+    signal chosen(int slot, int usage, int modifiers)
 
     spacing: 4
 
@@ -46,7 +49,7 @@ ColumnLayout {
             width: results.width
             text: entry.modelData.label + "  (" + entry.modelData.name + ")"
             highlighted: entry.modelData.value === picker.control.hidBase
-            onClicked: picker.backend.setDraftHid(picker.control.slot, entry.modelData.value, picker.control.hidMods)
+            onClicked: picker.chosen(picker.control.slot, entry.modelData.value, picker.control.hidMods)
         }
     }
     GridLayout {
@@ -64,7 +67,7 @@ ColumnLayout {
                 objectName: "modifier" + modifier.modelData.bit
                 text: modifier.modelData.name
                 checked: (picker.control.hidMods & modifier.modelData.bit) !== 0
-                onClicked: picker.backend.setDraftHid(
+                onClicked: picker.chosen(
                     picker.control.slot,
                     picker.control.hidBase,
                     picker.control.hidMods ^ modifier.modelData.bit)

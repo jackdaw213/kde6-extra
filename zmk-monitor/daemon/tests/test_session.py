@@ -52,9 +52,10 @@ class DeviceSessionTest(unittest.TestCase):
         names = {
             "list_all_behaviors", "get_behavior_details", "get_keymap",
             "get_physical_layouts", "check_unsaved_changes", "get_device_info", "get_lock_state",
+            "get_combos", "check_unsaved_changes",
         }
         for request in self.keyboard.requests:
-            for field in ("core", "behaviors", "keymap"):
+            for field in ("core", "behaviors", "keymap", "combos"):
                 part = getattr(request, field)
                 if part is None:
                     continue

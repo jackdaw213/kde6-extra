@@ -1,6 +1,8 @@
 /*
- * Binding editor for the selected key. The inputs come from backend.draft: one behavior list and
- * one input per parameter, chosen by the behavior metadata. Apply sends SetBinding.
+ * Binding editor for one draft: a behavior list and one input per parameter, chosen by the
+ * behavior metadata. The keymap shows backend.draft (a key), the combo editor shows the output
+ * binding of a combo. The panel only reports the user's choices as signals; the owner calls the
+ * backend slot for its draft. Apply and Close are shown only when showApply is true.
  */
 pragma ComponentBehavior: Bound
 
@@ -12,7 +14,15 @@ Pane {
     id: panel
 
     required property var backend
-    readonly property var draft: panel.backend.draft
+    required property var draft
+    required property string heading
+    property bool showApply: true
+
+    signal behaviorChosen(int behaviorId)
+    signal paramChosen(int slot, int value)
+    signal hidChosen(int slot, int usage, int modifiers)
+    signal applyRequested()
+    signal closeRequested()
 
     ColumnLayout {
         anchors.fill: parent
@@ -22,7 +32,7 @@ Pane {
             objectName: "panelTitle"
             font.bold: true
             font.pixelSize: 16
-            text: "Key " + panel.draft.keyIndex
+            text: panel.heading
         }
         Label {
             text: "Behavior"
@@ -36,7 +46,7 @@ Pane {
             textRole: "name"
             currentIndex: panel.draft.behaviorIndex
             onActivated: function (index) {
-                panel.backend.setDraftBehavior(panel.backend.behaviorChoices[index].id)
+                panel.behaviorChosen(panel.backend.behaviorChoices[index].id)
             }
         }
 
@@ -67,7 +77,7 @@ Pane {
                     textRole: "name"
                     currentIndex: row.modelData.index
                     onActivated: function (index) {
-                        panel.backend.setDraftParam(row.modelData.slot, row.modelData.options[index].value)
+                        panel.paramChosen(row.modelData.slot, row.modelData.options[index].value)
                     }
                 }
                 SpinBox {
@@ -77,7 +87,7 @@ Pane {
                     from: row.modelData.minimum
                     to: row.modelData.maximum
                     value: row.modelData.value
-                    onValueModified: panel.backend.setDraftParam(row.modelData.slot, value)
+                    onValueModified: panel.paramChosen(row.modelData.slot, value)
                 }
                 HidPicker {
                     objectName: "hidPicker" + row.modelData.slot
@@ -85,6 +95,9 @@ Pane {
                     Layout.fillWidth: true
                     backend: panel.backend
                     control: row.modelData
+                    onChosen: function (slot, usage, modifiers) {
+                        panel.hidChosen(slot, usage, modifiers)
+                    }
                 }
             }
         }
@@ -103,6 +116,8 @@ Pane {
         }
 
         RowLayout {
+            objectName: "applyRow"
+            visible: panel.showApply
             Layout.fillWidth: true
 
             Button {
@@ -110,12 +125,12 @@ Pane {
                 text: "Apply"
                 highlighted: true
                 enabled: panel.backend.canWrite && panel.draft.valid
-                onClicked: panel.backend.applyBinding()
+                onClicked: panel.applyRequested()
             }
             Button {
                 objectName: "closeEditorButton"
                 text: "Close"
-                onClicked: panel.backend.clearSelection()
+                onClicked: panel.closeRequested()
             }
         }
     }

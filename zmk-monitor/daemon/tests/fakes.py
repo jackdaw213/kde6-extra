@@ -5,6 +5,7 @@ passed to DeviceSession or DeviceManager. Responses wait in a queue until pump()
 runs. Nothing is delivered re-entrantly inside send().
 """
 
+import copy
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -196,6 +197,13 @@ class FakeKeyboard:
             ],
         )
         self.behaviors = {1: _key_press(), 2: _momentary_layer()}
+        self.has_combos = True  # False: firmware without the combos subsystem (answers RPC_NOT_FOUND)
+        self.max_combos = 64
+        self.max_keys_per_combo = 4
+        self.combos: dict[int, m.Combo] = {}
+        self.saved_combos: dict[int, m.Combo] = {}
+        self.combos_unsaved = False
+        self.refuse_keymap_save = False  # True: save_changes of the keymap answers GENERIC
         self.requests: list[m.StudioRequest] = []
         self._decoder = FrameDecoder()
         self._queue: list[bytes] = []
@@ -234,6 +242,8 @@ class FakeKeyboard:
             return self._behaviors(rid, req.behaviors)
         if req.keymap is not None:
             return self._keymap(rid, req.keymap)
+        if req.combos is not None:
+            return self._combos(rid, req.combos)
         raise AssertionError("request without a subsystem")
 
     def _core(self, rid: int, req: m.CoreRequest) -> m.StudioResponse:
@@ -262,6 +272,9 @@ class FakeKeyboard:
         if req.check_unsaved_changes:
             return _reply(rid, keymap=m.KeymapResponse(check_unsaved_changes=self.unsaved))
         if req.save_changes:
+            if self.refuse_keymap_save:
+                refused = m.SaveChangesResponse(err=m.SaveChangesErrorCode.GENERIC)
+                return _reply(rid, keymap=m.KeymapResponse(save_changes=refused))
             self.unsaved = False
             return _reply(rid, keymap=m.KeymapResponse(save_changes=m.SaveChangesResponse(ok=True)))
         if req.discard_changes:
@@ -299,6 +312,68 @@ class FakeKeyboard:
             if layer.id == layer_id:
                 return layer
         raise AssertionError(f"no layer {layer_id}")
+
+    def _combos(self, rid: int, req: m.CombosRequest) -> m.StudioResponse:
+        if not self.has_combos:
+            return _meta_error(rid, m.ErrorCondition.RPC_NOT_FOUND)
+        if req.get_combos:
+            entries = [m.ComboEntry(index=i, combo=self.combos[i]) for i in sorted(self.combos)]
+            value = m.Combos(
+                combos=entries,
+                max_combos=self.max_combos,
+                max_keys_per_combo=self.max_keys_per_combo,
+            )
+            return _reply(rid, combos=m.CombosResponse(get_combos=value))
+        if req.check_unsaved_changes:
+            return _reply(rid, combos=m.CombosResponse(check_unsaved_changes=self.combos_unsaved))
+        if req.save_changes:
+            self.saved_combos = copy.deepcopy(self.combos)
+            self.combos_unsaved = False
+            saved = m.CombosSaveChangesResponse(ok=True)
+            return _reply(rid, combos=m.CombosResponse(save_changes=saved))
+        if req.discard_changes:
+            self.combos = copy.deepcopy(self.saved_combos)
+            self.combos_unsaved = False
+            return _reply(rid, combos=m.CombosResponse(discard_changes=True))
+        if self.locked and (req.set_combo or req.add_combo or req.remove_combo):
+            return _meta_error(rid, m.ErrorCondition.UNLOCK_REQUIRED)
+        if req.set_combo is not None:
+            change = req.set_combo
+            result = self._store_combo(change.index, change.combo)
+            return _reply(rid, combos=m.CombosResponse(set_combo=result))
+        if req.add_combo is not None:
+            return _reply(rid, combos=m.CombosResponse(add_combo=self._add_combo(req.add_combo.combo)))
+        if req.remove_combo is not None:
+            index = req.remove_combo.index
+            if index not in self.combos:
+                err = m.RemoveComboResponse(err=m.RemoveComboErrorCode.INVALID_INDEX)
+            else:
+                del self.combos[index]
+                self.combos_unsaved = True
+                err = m.RemoveComboResponse(ok=m.RemoveComboOk())
+            return _reply(rid, combos=m.CombosResponse(remove_combo=err))
+        raise AssertionError(f"combos request not faked: {req}")
+
+    def _store_combo(self, index: int, combo: m.Combo | None) -> m.SetComboResult:
+        combo = combo if combo is not None else m.Combo()
+        if index >= self.max_combos:
+            return m.SetComboResult.INVALID_LOCATION
+        if len(combo.key_positions) > self.max_keys_per_combo:
+            return m.SetComboResult.INVALID_PARAMETERS
+        self.combos[index] = combo
+        self.combos_unsaved = True
+        return m.SetComboResult.OK
+
+    def _add_combo(self, combo: m.Combo | None) -> m.AddComboResponse:
+        combo = combo if combo is not None else m.Combo()
+        free = [i for i in range(self.max_combos) if i not in self.combos]
+        if len(combo.key_positions) > self.max_keys_per_combo:
+            return m.AddComboResponse(err=m.AddComboErrorCode.INVALID_PARAMETERS)
+        if not free:
+            return m.AddComboResponse(err=m.AddComboErrorCode.NO_SPACE)
+        self._store_combo(free[0], combo)
+        details = m.AddComboResponseDetails(index=free[0], combo=combo)
+        return m.AddComboResponse(ok=details)
 
 
 def _reply(rid: int, **part: Any) -> m.StudioResponse:

@@ -73,6 +73,7 @@ class StudioClient:
         self._last_id = 0
         self.on_lock_state: Callable[[m.LockState], None] | None = None
         self.on_unsaved_changes: Callable[[bool], None] | None = None
+        self.on_combos_unsaved_changes: Callable[[bool], None] | None = None
 
     @property
     def pending_count(self) -> int:
@@ -167,6 +168,34 @@ class StudioClient:
         body = m.KeymapRequest(discard_changes=True)
         return self._call("keymap", "discard_changes", body, _nothing)
 
+    # --- combos (fork subsystem 6): read, then RAM-only writes ------------
+
+    def get_combos(self) -> Future[m.Combos]:
+        return self._call("combos", "get_combos", m.CombosRequest(get_combos=True), _same)
+
+    def set_combo(self, index: int, combo: m.Combo) -> Future[None]:
+        body = m.CombosRequest(set_combo=m.SetComboRequest(index=index, combo=combo))
+        return self._call("combos", "set_combo", body, _ok_enum)
+
+    def add_combo(self, combo: m.Combo) -> Future[m.AddComboResponseDetails]:
+        body = m.CombosRequest(add_combo=m.AddComboRequest(combo=combo))
+        return self._call("combos", "add_combo", body, _result)
+
+    def remove_combo(self, index: int) -> Future[None]:
+        body = m.CombosRequest(remove_combo=m.RemoveComboRequest(index=index))
+        return self._call("combos", "remove_combo", body, _discard_result)
+
+    def check_combos_unsaved(self) -> Future[bool]:
+        body = m.CombosRequest(check_unsaved_changes=True)
+        return self._call("combos", "check_unsaved_changes", body, _same)
+
+    def save_combos(self) -> Future[None]:
+        return self._call("combos", "save_changes", m.CombosRequest(save_changes=True), _save)
+
+    def discard_combos(self) -> Future[None]:
+        body = m.CombosRequest(discard_changes=True)
+        return self._call("combos", "discard_changes", body, _nothing)
+
     # --- internals ---------------------------------------------------------
 
     def _call(
@@ -221,6 +250,8 @@ class StudioClient:
             _emit(self.on_lock_state, note.core.lock_state_changed)
         if note.keymap is not None and note.keymap.unsaved_changes_status_changed is not None:
             _emit(self.on_unsaved_changes, note.keymap.unsaved_changes_status_changed)
+        if note.combos is not None and note.combos.unsaved_changes_status_changed is not None:
+            _emit(self.on_combos_unsaved_changes, note.combos.unsaved_changes_status_changed)
 
 
 def _converter(
@@ -268,7 +299,7 @@ def _discard_result(part: Any) -> None:
     _result(part)
 
 
-def _save(part: m.SaveChangesResponse) -> None:
+def _save(part: m.SaveChangesResponse | m.CombosSaveChangesResponse) -> None:
     if _result(part) is False:
         raise StudioError("SAVE_REJECTED")
 

@@ -11,11 +11,19 @@ import logging
 from collections.abc import Callable, Generator
 from concurrent.futures import CancelledError, Future
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Any, Protocol, TypeVar
 
 from . import messages as m
 from .hostlink import HostlinkError, HostState, encode_command, parse_state
-from .studio import DEFAULT_TIMEOUT, ConnectionLost, Scheduler, StudioClient, Transport
+from .studio import (
+    DEFAULT_TIMEOUT,
+    ConnectionLost,
+    Scheduler,
+    StudioClient,
+    StudioError,
+    Transport,
+)
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +94,7 @@ class Snapshot:
     layouts: m.PhysicalLayouts
     keymap: m.Keymap
     behaviors: dict[int, m.GetBehaviorDetailsResponse]
+    combos: m.Combos | None  # None: the firmware has no combos subsystem
 
 
 class HostlinkChannel(Protocol):
@@ -122,6 +131,31 @@ class CommandRefused(Exception):
         self.code = code
 
 
+class NotSupported(Exception):
+    """The keyboard firmware does not have the feature (for example combo editing)."""
+
+
+class PartsFailedError(Exception):
+    """A save or discard did not finish for every part (keymap, combos).
+
+    outcome maps each part to None (done) or to its error. str() names every part.
+    """
+
+    def __init__(self, action: str, done_word: str, outcome: Mapping[str, BaseException | None]) -> None:
+        self.failed = {part: exc for part, exc in outcome.items() if exc is not None}
+        parts = [
+            f"{part} {done_word}" if exc is None else f"{part} failed ({_reason(exc)})"
+            for part, exc in outcome.items()
+        ]
+        super().__init__(f"{action} failed: " + "; ".join(parts))
+
+
+def _reason(exc: BaseException) -> str:
+    if isinstance(exc, StudioError):
+        return exc.code
+    return str(exc) or type(exc).__name__
+
+
 class DeviceSession:
     def __init__(
         self,
@@ -135,12 +169,15 @@ class DeviceSession:
         self.address = address
         self.client = StudioClient(transport, scheduler, timeout=timeout)
         self.client.on_lock_state = self._set_lock_state
-        self.client.on_unsaved_changes = self._set_unsaved
+        self.client.on_unsaved_changes = self._set_keymap_unsaved
+        self.client.on_combos_unsaved_changes = self._set_combos_unsaved
         self._on_change = on_change
         self.device_name: str | None = None
         self.serial: bytes | None = None
         self.lock_state: m.LockState | None = None
-        self.unsaved = False
+        self.keymap_unsaved = False
+        self.combos_unsaved = False
+        self.combos_supported: bool | None = None  # None until the firmware answers
         self.ready = False
         self._cache: dict[str, Any] = {}
         self._tasks: dict[str, Future[Any]] = {}
@@ -190,8 +227,17 @@ class DeviceSession:
     def snapshot(self) -> Future[Snapshot]:
         return spawn(self._snapshot())
 
+    def combos(self) -> Future[m.Combos | None]:
+        """The combo slots. None when the firmware has no combos subsystem."""
+        return self._load("combos", self._fetch_combos)
+
     def check_unsaved(self) -> Future[bool]:
         return spawn(self._check_unsaved())
+
+    @property
+    def unsaved(self) -> bool:
+        """True when the keymap or the combos have changes that are not saved."""
+        return self.keymap_unsaved or self.combos_unsaved
 
     # --- writes (RAM until save_changes) -----------------------------------
 
@@ -213,11 +259,22 @@ class DeviceSession:
     def rename_layer(self, layer_id: int, name: str) -> Future[None]:
         return self._write(lambda: self.client.set_layer_props(layer_id, name))
 
+    def set_combo(self, index: int, combo: m.Combo) -> Future[None]:
+        return self._write(lambda: self.client.set_combo(index, combo), reread="combos")
+
+    def add_combo(self, combo: m.Combo) -> Future[m.AddComboResponseDetails]:
+        return self._write(lambda: self.client.add_combo(combo), reread="combos")
+
+    def remove_combo(self, index: int) -> Future[None]:
+        return self._write(lambda: self.client.remove_combo(index), reread="combos")
+
     def save_changes(self) -> Future[None]:
-        return self._write(self.client.save_changes, keymap_changed=False)
+        """Save the keymap and the combos. A part that fails does not stop the other part."""
+        return spawn(self._save_all())
 
     def discard_changes(self) -> Future[None]:
-        return self._write(self.client.discard_changes)
+        """Discard the unsaved keymap and combo changes. A part that fails does not stop the other part."""
+        return spawn(self._discard_all())
 
     # --- internals ---------------------------------------------------------
 
@@ -227,8 +284,7 @@ class DeviceSession:
         self.serial = info.serial_number
         self._on_change()
         self.lock_state = yield self.client.get_lock_state()
-        self.unsaved = yield self.client.check_unsaved_changes()
-        self._on_change()
+        yield from self._refresh_unsaved()
         yield self.layouts()
         yield self.keymap()
         self.ready = True
@@ -269,29 +325,106 @@ class DeviceSession:
             details[behavior_id] = yield self.client.get_behavior_details(behavior_id)
         return details
 
+    def _fetch_combos(self) -> Task[m.Combos | None]:
+        value = yield from self._from_combos(self.client.get_combos())
+        return value
+
+    def _from_combos(self, request: Future[T]) -> Task[T | None]:
+        """Wait for a combos request. RPC_NOT_FOUND means the firmware has no combos subsystem: None."""
+        try:
+            value = yield request
+        except StudioError as exc:
+            if exc.code != "RPC_NOT_FOUND":
+                raise
+            self.combos_supported = False
+            return None
+        self.combos_supported = True
+        return value
+
     def _check_unsaved(self) -> Task[bool]:
         yield from self._refresh_unsaved()
         return self.unsaved
 
     def _refresh_unsaved(self) -> Task[None]:
-        self.unsaved = yield self.client.check_unsaved_changes()
+        self.keymap_unsaved = yield self.client.check_unsaved_changes()
+        if self.combos_supported is False:
+            self.combos_unsaved = False
+        else:
+            pending = yield from self._from_combos(self.client.check_combos_unsaved())
+            self.combos_unsaved = bool(pending)
         self._on_change()
 
-    def _write(self, make: Callable[[], Future[T]], *, keymap_changed: bool = True) -> Future[T]:
+    def _write(self, make: Callable[[], Future[T]], *, reread: str = "keymap") -> Future[T]:
+        """One RAM-only write. Then the read of the part it changed, and the unsaved flags."""
+
         def run() -> Task[T]:
+            if reread == "combos" and self.combos_supported is False:
+                raise NotSupported("the keyboard firmware has no combo editing")
             result = yield make()
-            if keymap_changed:
-                self._invalidate("keymap")
-                yield self.keymap()
+            self._invalidate(reread)
+            yield self.keymap() if reread == "keymap" else self.combos()
             yield from self._refresh_unsaved()
             return result
 
         return spawn(run())
 
+    def _save_all(self) -> Task[None]:
+        outcome: dict[str, BaseException | None] = {}
+        yield from self._attempt("keymap", self._save_keymap, outcome)
+        yield from self._attempt("combos", self._save_combos, outcome)
+        yield from self._refresh_unsaved()
+        if any(exc is not None for exc in outcome.values()):
+            raise PartsFailedError("save", "saved", outcome)
+
+    def _discard_all(self) -> Task[None]:
+        outcome: dict[str, BaseException | None] = {}
+        yield from self._attempt("keymap", self._discard_keymap, outcome)
+        yield from self._attempt("combos", self._discard_combos, outcome)
+        yield from self._refresh_unsaved()
+        if any(exc is not None for exc in outcome.values()):
+            raise PartsFailedError("discard", "discarded", outcome)
+
+    def _attempt(
+        self, part: str, step: Callable[[], Task[bool]], outcome: dict[str, BaseException | None]
+    ) -> Task[None]:
+        """Run one part. Its error goes to outcome; a part without a subsystem is not listed."""
+        try:
+            ran = yield from step()
+        except Exception as exc:
+            outcome[part] = exc
+            return
+        if ran:
+            outcome[part] = None
+
+    def _save_keymap(self) -> Task[bool]:
+        yield self.client.save_changes()
+        return True
+
+    def _save_combos(self) -> Task[bool]:
+        if self.combos_supported is False:
+            return False
+        yield from self._from_combos(self.client.save_combos())
+        return True
+
+    def _discard_keymap(self) -> Task[bool]:
+        yield self.client.discard_changes()
+        self._invalidate("keymap")
+        yield self.keymap()
+        return True
+
+    def _discard_combos(self) -> Task[bool]:
+        if self.combos_supported is False:
+            return False
+        yield from self._from_combos(self.client.discard_combos())
+        self._invalidate("combos")
+        yield self.combos()
+        return True
+
     def _snapshot(self) -> Task[Snapshot]:
         layouts = yield self.layouts()
         keymap = yield self.keymap()
         behaviors = yield self.behaviors()
+        combos = yield self.combos()
         return Snapshot(
             device_name=self.device_name,
             serial=self.serial or b"",
@@ -300,14 +433,19 @@ class DeviceSession:
             layouts=layouts,
             keymap=keymap,
             behaviors=behaviors,
+            combos=combos,
         )
 
     def _set_lock_state(self, state: m.LockState) -> None:
         self.lock_state = state
         self._on_change()
 
-    def _set_unsaved(self, unsaved: bool) -> None:
-        self.unsaved = unsaved
+    def _set_keymap_unsaved(self, unsaved: bool) -> None:
+        self.keymap_unsaved = unsaved
+        self._on_change()
+
+    def _set_combos_unsaved(self, unsaved: bool) -> None:
+        self.combos_unsaved = unsaved
         self._on_change()
 
 
