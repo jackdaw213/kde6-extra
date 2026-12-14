@@ -1,0 +1,50 @@
+// Source: https://github.com/danielsvane/zmk-studio-messages (customkeyboards @ d06625ce)
+// Same as upstream, plus combos = 6 in Request, RequestResponse, Notification,
+// and behaviors = 4 in Notification.
+syntax = "proto3";
+
+package zmk.studio;
+
+import "meta.proto";
+import "core.proto";
+import "behaviors.proto";
+import "keymap.proto";
+import "combos.proto";
+
+message Request {
+    uint32 request_id = 1;
+
+    oneof subsystem {
+        zmk.core.Request core = 3;
+        zmk.behaviors.Request behaviors = 4;
+        zmk.keymap.Request keymap = 5;
+        zmk.combos.Request combos = 6;
+    }
+}
+
+message Response {
+    oneof type {
+        RequestResponse request_response = 1;
+        Notification notification = 2;
+    }
+}
+
+message RequestResponse {
+    uint32 request_id = 1;
+    oneof subsystem {
+        zmk.meta.Response meta = 2;
+        zmk.core.Response core = 3;
+        zmk.behaviors.Response behaviors = 4;
+        zmk.keymap.Response keymap = 5;
+        zmk.combos.Response combos = 6;
+    }
+}
+
+message Notification {
+    oneof subsystem {
+        zmk.core.Notification core = 2;
+        zmk.behaviors.Notification behaviors = 4;
+        zmk.keymap.Notification keymap = 5;
+        zmk.combos.Notification combos = 6;
+    }
+}
