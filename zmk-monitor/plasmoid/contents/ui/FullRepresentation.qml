@@ -1,6 +1,8 @@
 /*
- * Full (popup) representation: device, connection, battery bars, layer, unsaved flag,
- * the auto game layer switch, the game layer picker, the focus line and the editor button.
+ * Full (popup) representation. Top to bottom: the header (device, connection, and the
+ * "Edit keymap…" button at the right end of the same row), the battery bars, the Bluetooth
+ * profiles and the output, the layer, the unsaved flag, the focus line, the auto game layer
+ * switch and the game layer picker.
  *
  * Write controls: the control shows the user's choice at once. When the write call returns,
  * the control binds to the state again, so a refused write shows the daemon's value.
@@ -25,6 +27,9 @@ Item {
     // The colors of the tones. Tests pass a theme with known colors.
     property var theme: Kirigami.Theme
     readonly property var colors: Zmk.palette(full.theme)
+
+    // Width of the caption column of the rows. BatteryBar uses the same width for its label.
+    readonly property real captionWidth: Kirigami.Units.gridUnit * 7
 
     implicitWidth: Kirigami.Units.gridUnit * 22
     implicitHeight: column.implicitHeight + 2 * Kirigami.Units.largeSpacing
@@ -72,6 +77,16 @@ Item {
                     color: Zmk.toneColor(full.view.connected ? "text" : "unknown", full.colors)
                 }
             }
+
+            PlasmaComponents.Button {
+                objectName: "editButton"
+                Layout.alignment: Qt.AlignVCenter
+                icon.name: "document-edit"
+                text: "Edit keymap…"
+                onClicked: full.client.openEditor(function (result) {
+                    full.reportResult(result);
+                })
+            }
         }
 
         Kirigami.InlineMessage {
@@ -102,113 +117,254 @@ Item {
             text: "Daemon error: " + full.view.error
         }
 
-        BatteryBar {
-            objectName: "leftBattery"
+        // Each section starts with a separator. A hidden section takes no space.
+        ColumnLayout {
+            objectName: "batterySection"
             Layout.fillWidth: true
-            label: "Left (central)"
-            colors: full.colors
-            valueText: full.view.leftText
-            percent: full.view.leftPercent
-            tone: full.view.leftTone
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
+
+            BatteryBar {
+                objectName: "leftBattery"
+                Layout.fillWidth: true
+                label: "Left (central)"
+                colors: full.colors
+                valueText: full.view.leftText
+                percent: full.view.leftPercent
+                tone: full.view.leftTone
+            }
+
+            BatteryBar {
+                objectName: "rightBattery"
+                Layout.fillWidth: true
+                label: "Right"
+                colors: full.colors
+                valueText: full.view.rightText
+                percent: full.view.rightPercent
+                tone: full.view.rightTone
+            }
         }
 
-        BatteryBar {
-            objectName: "rightBattery"
+        ColumnLayout {
+            objectName: "bluetoothSection"
             Layout.fillWidth: true
-            label: "Right"
-            colors: full.colors
-            valueText: full.view.rightText
-            percent: full.view.rightPercent
-            tone: full.view.rightTone
-        }
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+            visible: full.view.bluetoothVisible
 
-        PlasmaComponents.Label {
-            objectName: "layerText"
-            Layout.fillWidth: true
-            text: "Layer: " + full.view.layerText
-            textFormat: Text.PlainText
-        }
-
-        Kirigami.InlineMessage {
-            objectName: "unsavedWarning"
-            Layout.fillWidth: true
-            visible: full.view.unsaved
-            type: Kirigami.MessageType.Warning
-            text: "Unsaved changes: the keyboard does not keep them until they are saved."
-        }
-
-        PlasmaComponents.Label {
-            objectName: "focusText"
-            Layout.fillWidth: true
-            visible: full.view.hasFocus
-            text: full.view.focusText
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
-        }
-
-        Kirigami.Separator {
-            Layout.fillWidth: true
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
 
             PlasmaComponents.Label {
+                objectName: "bluetoothLabel"
                 Layout.fillWidth: true
-                text: "Auto game layer"
+                visible: full.view.hasBluetooth
+                text: full.view.bluetoothLabel
                 textFormat: Text.PlainText
+                font.bold: true
+
+                HoverHandler {
+                    id: labelHover
+                }
+
+                QQC2.ToolTip.visible: labelHover.hovered
+                QQC2.ToolTip.text: full.view.bluetoothTooltip
             }
 
-            PlasmaComponents.Switch {
-                id: autoSwitch
-
-                objectName: "autoGameSwitch"
-                checked: full.view.autoGameEnabled
-                onToggled: full.client.setAutoGame(autoSwitch.checked, function (result) {
-                    full.reportResult(result);
-                    autoSwitch.checked = Qt.binding(function () {
-                        return full.view.autoGameEnabled;
-                    });
-                })
-            }
-        }
-
-        RowLayout {
-            Layout.fillWidth: true
-
-            PlasmaComponents.Label {
+            RowLayout {
+                objectName: "profileRow"
                 Layout.fillWidth: true
-                text: "Game layer"
-                textFormat: Text.PlainText
-            }
+                visible: full.view.hasBluetooth
+                spacing: Kirigami.Units.smallSpacing
 
-            QQC2.ComboBox {
-                id: gameCombo
+                Repeater {
+                    model: full.view.profiles
 
-                objectName: "gameLayerCombo"
-                enabled: full.view.layerChoices.length > 0
-                model: full.view.layerChoices
-                textRole: "label"
-                currentIndex: full.view.gameLayerIndex
-                onActivated: index => {
-                    const choice = full.view.layerChoices[index];
-                    full.client.setGameLayer(choice.id, function (result) {
-                        full.reportResult(result);
-                        gameCombo.currentIndex = Qt.binding(function () {
-                            return full.view.gameLayerIndex;
-                        });
-                    });
+                    delegate: Rectangle {
+                        id: chip
+
+                        required property var modelData
+
+                        // "active", "paired" or "empty" (zmkstate.js profileKind).
+                        readonly property string kind: chip.modelData.kind
+                        readonly property string tooltipText: chip.modelData.tooltip
+
+                        objectName: "profileChip" + chip.modelData.index
+                        implicitWidth: Kirigami.Units.gridUnit * 1.6
+                        implicitHeight: chip.implicitWidth
+                        radius: chip.width / 2
+                        color: chip.kind === "active" ? full.theme.highlightColor
+                            : chip.kind === "paired" ? Qt.alpha(full.theme.textColor, 0.15)
+                            : "transparent"
+                        border.width: chip.kind === "empty" ? 1 : 0
+                        border.color: full.colors.unknown
+
+                        HoverHandler {
+                            id: chipHover
+                        }
+
+                        QQC2.ToolTip.visible: chipHover.hovered
+                        QQC2.ToolTip.text: chip.tooltipText
+
+                        PlasmaComponents.Label {
+                            anchors.centerIn: parent
+                            text: chip.modelData.number
+                            textFormat: Text.PlainText
+                            color: chip.kind === "active" ? full.theme.highlightedTextColor
+                                : chip.kind === "paired" ? full.colors.text
+                                : full.colors.unknown
+                        }
+                    }
+                }
+
+                PlasmaComponents.Label {
+                    objectName: "profileLegend"
+                    Layout.fillWidth: true
+                    leftPadding: Kirigami.Units.smallSpacing
+                    text: full.view.profileLegend
+                    textFormat: Text.PlainText
+                    color: full.colors.unknown
                 }
             }
+
+            PlasmaComponents.Label {
+                objectName: "bluetoothNote"
+                Layout.fillWidth: true
+                visible: full.view.hasBluetoothNote
+                text: full.view.bluetoothNote
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: full.colors.unknown
+            }
+
+            PlasmaComponents.Label {
+                objectName: "outputText"
+                Layout.fillWidth: true
+                visible: full.view.hasOutput
+                text: full.view.outputText
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
         }
 
-        PlasmaComponents.Button {
-            objectName: "editButton"
-            Layout.alignment: Qt.AlignRight
-            text: "Edit keymap…"
-            onClicked: full.client.openEditor(function (result) {
-                full.reportResult(result);
-            })
+        ColumnLayout {
+            objectName: "statusSection"
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+
+                PlasmaComponents.Label {
+                    objectName: "layerCaption"
+                    Layout.preferredWidth: full.captionWidth
+                    text: "Layer"
+                    textFormat: Text.PlainText
+                }
+
+                PlasmaComponents.Label {
+                    objectName: "layerText"
+                    Layout.fillWidth: true
+                    text: full.view.layerText
+                    textFormat: Text.PlainText
+                    font.bold: true
+                    elide: Text.ElideRight
+                }
+            }
+
+            Kirigami.InlineMessage {
+                objectName: "unsavedWarning"
+                Layout.fillWidth: true
+                visible: full.view.unsaved
+                type: Kirigami.MessageType.Warning
+                text: "Unsaved changes: the keyboard does not keep them until they are saved."
+            }
+
+            PlasmaComponents.Label {
+                objectName: "focusText"
+                Layout.fillWidth: true
+                visible: full.view.hasFocus
+                text: full.view.focusText
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
+        }
+
+        ColumnLayout {
+            objectName: "settingsSection"
+            Layout.fillWidth: true
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+
+                PlasmaComponents.Label {
+                    Layout.fillWidth: true
+                    text: "Auto game layer"
+                    textFormat: Text.PlainText
+                }
+
+                PlasmaComponents.Switch {
+                    id: autoSwitch
+
+                    objectName: "autoGameSwitch"
+                    checked: full.view.autoGameEnabled
+                    onToggled: full.client.setAutoGame(autoSwitch.checked, function (result) {
+                        full.reportResult(result);
+                        autoSwitch.checked = Qt.binding(function () {
+                            return full.view.autoGameEnabled;
+                        });
+                    })
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+
+                PlasmaComponents.Label {
+                    Layout.preferredWidth: full.captionWidth
+                    text: "Game layer"
+                    textFormat: Text.PlainText
+                }
+
+                QQC2.ComboBox {
+                    id: gameCombo
+
+                    objectName: "gameLayerCombo"
+                    Layout.fillWidth: true
+                    enabled: full.view.layerChoices.length > 0
+                    model: full.view.layerChoices
+                    textRole: "label"
+                    currentIndex: full.view.gameLayerIndex
+                    onActivated: index => {
+                        const choice = full.view.layerChoices[index];
+                        full.client.setGameLayer(choice.id, function (result) {
+                            full.reportResult(result);
+                            gameCombo.currentIndex = Qt.binding(function () {
+                                return full.view.gameLayerIndex;
+                            });
+                        });
+                    }
+                }
+            }
         }
 
         PlasmaComponents.Label {

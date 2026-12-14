@@ -125,6 +125,8 @@ def state_body(devices: DeviceManager, settings: config.Settings, focus: Focus |
         "battery": _battery(link, feed),
         "layer": _layer(feed, layers),
         "layers": [layer_entry(index, layer) for index, layer in enumerate(layers)],
+        "bluetooth": _bluetooth(feed),
+        "output": _output(feed),
         "unsaved": session.unsaved if session is not None else False,
         "autoGame": {
             "available": devices.hostlink_up,
@@ -164,6 +166,33 @@ def _battery(link: KeyboardLink | None, feed: HostState | None) -> dict[str, Any
     if feed is not None:
         return {"central": feed.central, "peripheral": feed.peripheral}
     return {"central": link.battery if link is not None else None, "peripheral": None}
+
+
+def _bluetooth(feed: HostState | None) -> dict[str, Any] | None:
+    """The BLE profiles. None without the feed or with firmware version 1."""
+    if feed is None or feed.bluetooth is None:
+        return None
+    ble = feed.bluetooth
+    return {
+        "activeProfile": ble.active,
+        "profileCount": ble.count,
+        "profiles": [
+            {"index": item.index, "paired": item.paired, "connected": item.connected, "active": item.active}
+            for item in ble.profiles
+        ],
+    }
+
+
+def _output(feed: HostState | None) -> dict[str, Any] | None:
+    """The output (USB or BLE). None without the feed or with firmware version 1."""
+    if feed is None or feed.output is None:
+        return None
+    output = feed.output
+    return {
+        "transport": output.transport.value,
+        "usbPowered": output.usb_powered,
+        "usbReady": output.usb_ready,
+    }
 
 
 def _layer(feed: HostState | None, layers: list[Layer]) -> dict[str, Any] | None:

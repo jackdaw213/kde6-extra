@@ -2,6 +2,7 @@
 // are recorded, the answers are set by the test). No plasmashell, no bus.
 import QtTest
 import QtQuick
+import org.kde.kirigami as Kirigami
 import "../plasmoid/contents/ui/zmkstate.js" as Zmk
 
 TestCase {
@@ -73,7 +74,7 @@ TestCase {
         compare(Math.round(findChild(f, "leftBattery").fraction * 100), 43);
         compare(findChild(f, "rightBattery").valueText, "not reported");
         compare(findChild(f, "rightBattery").fraction, 0);
-        compare(findChild(f, "layerText").text, "Layer: \u2014");
+        compare(findChild(f, "layerText").text, "\u2014");
         compare(findChild(f, "unsavedWarning").visible, false);
         compare(findChild(f, "daemonMissing").visible, false);
         compare(findChild(f, "daemonHint").visible, false);
@@ -145,7 +146,7 @@ TestCase {
         compare(findChild(f, "connectionText").text, "Keyboard not connected");
         compare(findChild(f, "leftBattery").valueText, "\u2014");
         compare(findChild(f, "rightBattery").valueText, "\u2014");
-        compare(findChild(f, "layerText").text, "Layer: \u2014");
+        compare(findChild(f, "layerText").text, "\u2014");
         f.destroy();
     }
 
@@ -181,6 +182,120 @@ TestCase {
         findChild(f, "gameLayerCombo").activated(1);
         compare(suite.fakeClient.calls, [["SetGameLayer", 1]]);
         compare(findChild(f, "gameLayerCombo").currentIndex, 3);
+        f.destroy();
+    }
+
+    // A connected version 2 state: profile 1 active and connected, profile 2 paired,
+    // profiles 3 to 5 empty; output BLE with the USB cable giving power.
+    function v2State() {
+        let state = connectedState();
+        state.bluetooth = {
+            activeProfile: 0,
+            profileCount: 5,
+            profiles: [
+                { index: 0, paired: true, connected: true, active: true },
+                { index: 1, paired: true, connected: false, active: false },
+                { index: 2, paired: false, connected: false, active: false },
+                { index: 3, paired: false, connected: false, active: false },
+                { index: 4, paired: false, connected: false, active: false }
+            ]
+        };
+        state.output = { transport: "ble", usbPowered: true, usbReady: false };
+        return state;
+    }
+
+    function test_edit_button_is_in_the_header_row_at_the_right_end() {
+        let f = makeFull(viewOf(connectedState(), true));
+        let button = findChild(f, "editButton");
+        let name = findChild(f, "deviceName");
+        let buttonTop = button.mapToItem(f, 0, 0).y;
+        let nameTop = name.mapToItem(f, 0, 0).y;
+        verify(Math.abs(buttonTop - nameTop) < name.height, "button not in the header row");
+        verify(button.mapToItem(f, 0, 0).x > f.width / 2, "button not at the right");
+        // The column has the large spacing as its margin on each side.
+        compare(button.mapToItem(f, 0, 0).x + button.width, f.width - Kirigami.Units.largeSpacing);
+        compare(button.icon.name, "document-edit");
+        verify(buttonTop < findChild(f, "leftBattery").mapToItem(f, 0, 0).y, "button below the batteries");
+        f.destroy();
+    }
+
+    function test_bluetooth_chips_show_active_paired_and_empty_profiles() {
+        let f = makeFull(viewOf(v2State(), true));
+        compare(findChild(f, "bluetoothSection").visible, true);
+        compare(findChild(f, "bluetoothLabel").text, "Bluetooth profile 1");
+        compare(findChild(f, "bluetoothLabel").visible, true);
+        compare(findChild(f, "bluetoothNote").visible, false);
+        compare(findChild(f, "profileLegend").text, "2 paired, 3 empty");
+        compare(findChild(f, "profileChip0").kind, "active");
+        compare(findChild(f, "profileChip1").kind, "paired");
+        compare(findChild(f, "profileChip2").kind, "empty");
+        compare(findChild(f, "profileChip4").kind, "empty");
+        // Active: highlight fill. Paired: neutral fill (15 % of the text color). Empty: no fill, outline.
+        compare(findChild(f, "profileChip0").color, f.theme.highlightColor);
+        verify(Math.abs(findChild(f, "profileChip1").color.a - 0.15) < 0.01, "paired fill");
+        compare(findChild(f, "profileChip2").color.a, 0);
+        compare(findChild(f, "profileChip2").border.width, 1);
+        compare(findChild(f, "profileChip0").border.width, 0);
+        f.destroy();
+    }
+
+    function test_chip_tooltips_say_what_each_profile_holds() {
+        let state = v2State();
+        state.bluetooth.profiles[1].connected = true;
+        let f = makeFull(viewOf(state, true));
+        compare(findChild(f, "profileChip0").tooltipText, "Profile 1: active, paired, connected");
+        compare(findChild(f, "profileChip1").tooltipText, "Profile 2: paired, connected");
+        compare(findChild(f, "profileChip2").tooltipText, "Profile 3: empty");
+        f.destroy();
+    }
+
+    function test_output_line_shows_the_transport_and_the_cable() {
+        let f = makeFull(viewOf(v2State(), true));
+        compare(findChild(f, "outputText").visible, true);
+        compare(findChild(f, "outputText").text, "Output: Bluetooth \u00b7 USB cable: power only");
+        f.destroy();
+        let state = v2State();
+        state.output = { transport: "usb", usbPowered: true, usbReady: true };
+        f = makeFull(viewOf(state, true));
+        compare(findChild(f, "outputText").text, "Output: USB \u00b7 USB: connected to a computer");
+        f.destroy();
+    }
+
+    function test_output_line_is_hidden_without_output_data() {
+        let state = v2State();
+        state.output = null;
+        let f = makeFull(viewOf(state, true));
+        compare(findChild(f, "outputText").visible, false);
+        f.destroy();
+    }
+
+    function test_version_1_firmware_shows_the_new_firmware_note() {
+        let f = makeFull(viewOf(connectedState(), true));
+        compare(findChild(f, "bluetoothSection").visible, true);
+        compare(findChild(f, "bluetoothNote").visible, true);
+        compare(findChild(f, "bluetoothNote").text, "Profile info needs the new firmware");
+        compare(findChild(f, "profileRow").visible, false);
+        compare(findChild(f, "bluetoothLabel").visible, false);
+        compare(findChild(f, "outputText").visible, false);
+        f.destroy();
+    }
+
+    function test_not_connected_hides_the_bluetooth_block() {
+        let state = v2State();
+        state.connected = false;
+        state.battery = { central: null, peripheral: null };
+        let f = makeFull(viewOf(state, true));
+        compare(findChild(f, "bluetoothSection").visible, false);
+        f.destroy();
+    }
+
+    function test_layer_value_is_bold_next_to_its_caption() {
+        let state = connectedState();
+        state.layer = { index: 3, id: 3, name: "adjust", activeIds: [3] };
+        let f = makeFull(viewOf(state, true));
+        compare(findChild(f, "layerCaption").text, "Layer");
+        compare(findChild(f, "layerText").text, "adjust");
+        compare(findChild(f, "layerText").font.bold, true);
         f.destroy();
     }
 

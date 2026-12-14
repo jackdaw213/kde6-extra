@@ -53,10 +53,13 @@ The widget shows the state from the daemon. It does not talk to the keyboard.
 
 - Panel: keyboard icon, the current layer (`—` when unknown) and the lowest battery percent.
   The icon and the text turn grey when the keyboard is not connected.
-- Popup: device name and connection, battery bars for the left (central) and right half
-  (`not reported` when the right half sends no value), the current layer, a warning for
-  unsaved changes, the auto game layer switch, the game layer picker, the focus line
-  (when the desktop reports one) and the "Edit keymap…" button.
+- Popup: device name and connection, with the "Edit keymap…" button at the right end of the
+  same row. Battery bars for the left (central) and right half (`not reported` when the right
+  half sends no value). Bluetooth: the selected BLE profile and one chip per profile (active,
+  paired or empty), with a legend such as `2 paired, 3 empty`. The output (USB or Bluetooth, and
+  the USB cable state). Then the current layer, a warning for unsaved changes, the focus line
+  (when the desktop reports one), the auto game layer switch and the game layer picker.
+  The Bluetooth block needs firmware version 2. Version 1 shows `Profile info needs the new firmware`.
 - Daemon not running: the popup shows the command to start it.
 
 The widget reads the state with the `WaitState` long-poll. On an error it retries after a
@@ -150,7 +153,10 @@ The keyboard firmware (ZMK module `zmk-hostlink`) adds a GATT service to the key
 has the Studio service. The service has two characteristics:
 
 - STATE (read, notify): the highest active layer index, the active layer ids, and the
-  central and peripheral battery levels (255 = unknown).
+  central and peripheral battery levels (255 = unknown). Version 2 (13 bytes) adds the selected
+  BLE profile, the profile count, the paired and connected masks, and the output flags. The daemon
+  reads both versions: version 1 (8 bytes) has no BLE or output data. The byte layout is in the
+  docstring of `daemon/zmkmon/hostlink.py`.
 - COMMAND (write with response): `[op, layer_id]`. Op 1 activates the layer, op 2
   deactivates it, op 3 sets the layer. The layer id is 0 to 255.
 
@@ -214,7 +220,7 @@ with a code word: `NOT_CONNECTED`, `DEVICE_REFUSED`, `TIMEOUT`, `DISCONNECTED`, 
 
 | Method | Signature | Notes |
 |---|---|---|
-| `GetState` | `() -> s` | State JSON: `seq, connected, device, battery, layer, layers, unsaved, autoGame, focus` |
+| `GetState` | `() -> s` | State JSON: `seq, connected, device, battery, layer, layers, unsaved, autoGame, focus, bluetooth, output` |
 | `WaitState` | `(u seq) -> s` | Async. Replies at once if `seq` is older; else on the next change; else after 20 s |
 | `GetKeymap` | `() -> s` | Async. Layers with bindings (`behaviorId, param1, param2`) |
 | `GetPhysicalLayouts` | `() -> s` | Async. Layouts with every key attribute |
@@ -248,3 +254,16 @@ Without the feed, `battery.central` comes from BlueZ and `battery.peripheral` is
 `layer` is `{index, id, name, activeIds}` with the feed, and `null` without it. `id` and `name` are `null`
 when the keymap is not read. `focus` is `{class, isGame, kind, reason}`, or `null` until the first report.
 The `focus` object has no window title.
+
+`bluetooth` is `{activeProfile, profileCount, profiles}`, or `null`. `activeProfile` is the 0-based
+selected BLE profile (the N of `&bt BT_SEL N`), or `null` when the keyboard does not know it.
+`profileCount` is the number of profiles (0 to 8). `profiles` has one item per profile:
+`{index, paired, connected, active}`. `paired` is true when the profile has a bonded host. `connected`
+is true when the profile has a live BLE connection now. `active` is true for the selected profile.
+
+`output` is `{transport, usbPowered, usbReady}`, or `null`. `transport` is `"usb"`, `"ble"` or `"none"`
+(no output is selected). `usbPowered` is true when the USB cable gives power. `usbReady` is true when
+a USB host has enumerated the keyboard.
+
+Both `bluetooth` and `output` are `null` when no keyboard is connected, when the hostlink feed is
+missing, and with firmware version 1.

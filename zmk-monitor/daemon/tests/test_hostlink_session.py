@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from zmkmon.config import Settings
@@ -5,7 +6,7 @@ from zmkmon.games import Focus, GameInfo
 from zmkmon.session import CommandRefused, DeviceManager
 from zmkmon.state import state_body
 
-from .fakes import FakeHostlink, FakeKeyboard, FakeScheduler, settle, state_bytes
+from .fakes import FakeHostlink, FakeKeyboard, FakeScheduler, settle, state_bytes, state_v2_bytes
 
 
 class HostlinkSessionTest(unittest.TestCase):
@@ -144,6 +145,81 @@ class HostlinkSessionTest(unittest.TestCase):
             {"class": "steam_app_440", "isGame": True, "kind": "steam", "reason": "window class steam_app_"},
         )
         self.assertIsNone(state_body(self.manager, Settings())["focus"])
+
+    def test_version_2_feed_fills_bluetooth_and_output(self) -> None:
+        self.keyboard.hostlink = FakeHostlink(
+            state_v2_bytes(
+                active_profile=1,
+                profile_count=4,
+                paired=0b0011,
+                connected=0b0010,
+                transport=2,
+                usb_powered=True,
+            )
+        )
+        self.connect()
+        body = state_body(self.manager, Settings())
+        self.assertEqual(
+            body["bluetooth"],
+            {
+                "activeProfile": 1,
+                "profileCount": 4,
+                "profiles": [
+                    {"index": 0, "paired": True, "connected": False, "active": False},
+                    {"index": 1, "paired": True, "connected": True, "active": True},
+                    {"index": 2, "paired": False, "connected": False, "active": False},
+                    {"index": 3, "paired": False, "connected": False, "active": False},
+                ],
+            },
+        )
+        self.assertEqual(body["output"], {"transport": "ble", "usbPowered": True, "usbReady": False})
+        self.assertEqual(body["battery"], {"central": 43, "peripheral": 40})
+        json.dumps(body)
+
+    def test_version_2_unknown_profile_and_usb_output(self) -> None:
+        self.keyboard.hostlink = FakeHostlink(
+            state_v2_bytes(
+                active_profile=255, profile_count=2, paired=0, connected=0, transport=1, usb_ready=True
+            )
+        )
+        self.connect()
+        body = state_body(self.manager, Settings())
+        self.assertIsNone(body["bluetooth"]["activeProfile"])
+        self.assertEqual(body["bluetooth"]["profileCount"], 2)
+        self.assertFalse(any(item["active"] for item in body["bluetooth"]["profiles"]))
+        self.assertEqual(body["output"], {"transport": "usb", "usbPowered": False, "usbReady": True})
+
+    def test_version_1_feed_gives_null_bluetooth_and_output(self) -> None:
+        self.connect()
+        body = state_body(self.manager, Settings())
+        self.assertIsNone(body["bluetooth"])
+        self.assertIsNone(body["output"])
+        self.assertEqual(body["layer"]["index"], 1)
+
+    def test_no_feed_and_no_keyboard_give_null_bluetooth_and_output(self) -> None:
+        self.keyboard.hostlink = None
+        self.connect()
+        body = state_body(self.manager, Settings())
+        self.assertIsNone(body["bluetooth"])
+        self.assertIsNone(body["output"])
+        empty = state_body(DeviceManager(self.scheduler, on_change=lambda: None), Settings())
+        self.assertIsNone(empty["bluetooth"])
+        self.assertIsNone(empty["output"])
+
+    def test_version_2_change_bumps_the_state(self) -> None:
+        self.keyboard.hostlink = FakeHostlink(state_v2_bytes(active_profile=0))
+        self.connect()
+        before = len(self.changes)
+        self.keyboard.hostlink.push(state_v2_bytes(active_profile=2, profile_count=4, paired=0b0101))
+        self.assertEqual(len(self.changes), before + 1)
+        self.assertEqual(state_body(self.manager, Settings())["bluetooth"]["activeProfile"], 2)
+
+    def test_bad_version_2_value_keeps_the_last_good_one(self) -> None:
+        self.keyboard.hostlink = FakeHostlink(state_v2_bytes(active_profile=1, profile_count=4))
+        self.connect()
+        with self.assertLogs("zmkmon.session", level="WARNING"):
+            self.keyboard.hostlink.push(state_v2_bytes(active_profile=1, profile_count=4, paired=0b1_0000))
+        self.assertEqual(state_body(self.manager, Settings())["bluetooth"]["activeProfile"], 1)
 
     def test_keymap_loaded_later_names_the_layer(self) -> None:
         self.manager.link_up(self.keyboard)

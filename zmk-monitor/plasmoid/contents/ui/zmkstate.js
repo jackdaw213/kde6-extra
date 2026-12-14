@@ -9,6 +9,8 @@ var DAEMON_DOWN = "The zmk-monitor daemon is not running.";
 var START_HINT = "Start it: systemctl --user start zmk-monitor\n"
     + "or run: python3 -m zmkmon (in zmk-monitor/daemon)";
 var DEFAULT_DEVICE_NAME = "ZMK keyboard";
+var BLUETOOTH_NOTE = "Profile info needs the new firmware";
+var TRANSPORT_LABELS = { usb: "USB", ble: "Bluetooth", none: "none" };
 var LOW_PERCENT = 30;
 var CRITICAL_PERCENT = 15;
 
@@ -31,6 +33,36 @@ function numberOrNull(value) {
     return typeof value === "number" && isFinite(value) ? value : null;
 }
 
+// Bluetooth profiles from the daemon: null without the new firmware (or when not connected).
+function normalizeBluetooth(value) {
+    if (!value || typeof value !== "object")
+        return null;
+    var profiles = Array.isArray(value.profiles) ? value.profiles : [];
+    return {
+        activeProfile: numberOrNull(value.activeProfile),
+        profiles: profiles.map(function (item, position) {
+            var entry = item || {};
+            return {
+                index: typeof entry.index === "number" ? entry.index : position,
+                paired: entry.paired === true,
+                connected: entry.connected === true,
+                active: entry.active === true
+            };
+        })
+    };
+}
+
+// The output from the daemon: null without the new firmware (or when not connected).
+function normalizeOutput(value) {
+    if (!value || typeof value !== "object")
+        return null;
+    return {
+        transport: TRANSPORT_LABELS.hasOwnProperty(value.transport) ? value.transport : "none",
+        usbPowered: value.usbPowered === true,
+        usbReady: value.usbReady === true
+    };
+}
+
 // Fills in missing fields, so an older daemon reply still gives a complete object.
 function normalize(data) {
     var battery = data.battery || {};
@@ -51,7 +83,9 @@ function normalize(data) {
             active: autoGame.active === true,
             gameLayer: numberOrNull(autoGame.gameLayer)
         },
-        focus: data.focus || null
+        focus: data.focus || null,
+        bluetooth: normalizeBluetooth(data.bluetooth),
+        output: normalizeOutput(data.output)
     };
 }
 
@@ -117,6 +151,66 @@ function choiceIndex(choices, layerId) {
     return -1;
 }
 
+// "Bluetooth profile 2" for the 0-based profile 1; "unknown" when the keyboard does not say.
+function bluetoothLabelText(activeProfile) {
+    return activeProfile === null ? "Bluetooth profile unknown" : "Bluetooth profile " + (activeProfile + 1);
+}
+
+// The tooltip of the profile label: the BT_SEL argument of the selected profile.
+function bluetoothTooltipText(activeProfile) {
+    return "BT_SEL " + (activeProfile === null ? "unknown" : activeProfile);
+}
+
+// "active" (the selected profile), "paired" (a bonded host) or "empty".
+function profileKind(profile) {
+    if (profile.active)
+        return "active";
+    return profile.paired ? "paired" : "empty";
+}
+
+function profileTooltip(profile) {
+    var parts = [];
+    if (profile.active)
+        parts.push("active");
+    if (profile.paired)
+        parts.push(profile.connected ? "paired, connected" : "paired, not connected");
+    else
+        parts.push(profile.connected ? "connected, not paired" : "empty");
+    return "Profile " + (profile.index + 1) + ": " + parts.join(", ");
+}
+
+// One chip per profile: its number (1-based), its kind (for the color) and its tooltip.
+function profileChips(profiles) {
+    return profiles.map(function (profile) {
+        return {
+            index: profile.index,
+            number: profile.index + 1,
+            kind: profileKind(profile),
+            tooltip: profileTooltip(profile)
+        };
+    });
+}
+
+// "2 paired, 3 empty". A profile that is not paired counts as empty.
+function profileLegend(profiles) {
+    var paired = profiles.filter(function (profile) {
+        return profile.paired;
+    }).length;
+    return paired + " paired, " + (profiles.length - paired) + " empty";
+}
+
+// "Output: USB" with the USB cable state. The USB host state wins over the power-only state.
+function outputLine(output) {
+    if (!output)
+        return "";
+    var text = "Output: " + TRANSPORT_LABELS[output.transport];
+    if (output.usbReady)
+        text += " \u00b7 USB: connected to a computer";
+    else if (output.usbPowered)
+        text += " \u00b7 USB cable: power only";
+    return text;
+}
+
 function focusLine(focus) {
     if (!focus)
         return "";
@@ -149,10 +243,18 @@ function viewOf(state, registered, errorText) {
     if (connected)
         rightText = shown.peripheral === null ? NOT_REPORTED : percentText(shown.peripheral);
 
+    var bluetooth = connected && state.bluetooth ? state.bluetooth : null;
+    var output = connected && state.output ? state.output : null;
+    var profiles = bluetooth ? profileChips(bluetooth.profiles) : [];
+
     var leftText = percentText(shown.central);
     var lines = [connectionText];
     if (connected)
         lines.push("Layer: " + layerText, "Battery: left " + leftText + ", right " + rightText);
+    if (bluetooth)
+        lines.push(bluetoothLabelText(bluetooth.activeProfile));
+    if (output)
+        lines.push(outputLine(output));
     if (unsaved)
         lines.push("Unsaved changes");
     if (live)
@@ -185,6 +287,16 @@ function viewOf(state, registered, errorText) {
         layerChoices: choices,
         focusText: focusLine(focus),
         hasFocus: focus !== null,
+        bluetoothVisible: connected,
+        hasBluetooth: bluetooth !== null,
+        bluetoothLabel: bluetooth ? bluetoothLabelText(bluetooth.activeProfile) : "",
+        bluetoothTooltip: bluetooth ? bluetoothTooltipText(bluetooth.activeProfile) : "",
+        profiles: profiles,
+        profileLegend: bluetooth ? profileLegend(bluetooth.profiles) : "",
+        hasBluetoothNote: connected && bluetooth === null,
+        bluetoothNote: connected && bluetooth === null ? BLUETOOTH_NOTE : "",
+        hasOutput: output !== null,
+        outputText: outputLine(output),
         tooltipMain: deviceName,
         tooltipSub: lines.join("\n")
     };

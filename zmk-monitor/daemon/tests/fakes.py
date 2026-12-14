@@ -95,6 +95,38 @@ def state_bytes(*, layer_index: int = 0, active_mask: int = 1, central: int = 43
     return bytes([1, layer_index, *active_mask.to_bytes(4, "little"), central, peripheral])
 
 
+def state_v2_bytes(
+    *,
+    layer_index: int = 0,
+    active_mask: int = 1,
+    central: int = 43,
+    peripheral: int = 40,
+    active_profile: int = 0,
+    profile_count: int = 4,
+    paired: int = 0b0001,
+    connected: int = 0b0001,
+    transport: int = 2,
+    usb_powered: bool = False,
+    usb_ready: bool = False,
+) -> bytes:
+    """A STATE value of the hostlink feed, built from the firmware layout (version 2, 13 bytes)."""
+    flags = transport | (4 if usb_powered else 0) | (8 if usb_ready else 0)
+    return bytes(
+        [
+            2,
+            layer_index,
+            *active_mask.to_bytes(4, "little"),
+            central,
+            peripheral,
+            active_profile,
+            profile_count,
+            paired,
+            connected,
+            flags,
+        ]
+    )
+
+
 class FakeHostlink:
     """The hostlink feed of a fake keyboard. start() delivers the first STATE, like the BlueZ ReadValue."""
 

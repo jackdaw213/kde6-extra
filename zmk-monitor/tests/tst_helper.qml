@@ -200,6 +200,143 @@ TestCase {
         compare(Zmk.viewOf(state, true, "").gameLayerIndex, -1);
     }
 
+    // A version 2 state as the daemon sends it: 5 profiles, profile 1 active and connected,
+    // profile 2 paired, profiles 3 to 5 empty; output BLE with the USB cable giving power.
+    function v2State() {
+        let state = connectedState();
+        state.bluetooth = {
+            activeProfile: 0,
+            profileCount: 5,
+            profiles: [
+                { index: 0, paired: true, connected: true, active: true },
+                { index: 1, paired: true, connected: false, active: false },
+                { index: 2, paired: false, connected: false, active: false },
+                { index: 3, paired: false, connected: false, active: false },
+                { index: 4, paired: false, connected: false, active: false }
+            ]
+        };
+        state.output = { transport: "ble", usbPowered: true, usbReady: false };
+        return state;
+    }
+
+    function test_version_2_fields_are_normalized() {
+        let state = stateOf(JSON.stringify(v2State()));
+        compare(state.bluetooth.activeProfile, 0);
+        compare(state.bluetooth.profiles.length, 5);
+        compare(state.bluetooth.profiles[1], { index: 1, paired: true, connected: false, active: false });
+        compare(state.output, { transport: "ble", usbPowered: true, usbReady: false });
+    }
+
+    function test_a_broken_profile_entry_is_read_as_empty() {
+        let state = stateOf("{\"seq\": 1, \"connected\": true, "
+            + "\"bluetooth\": {\"activeProfile\": null, \"profileCount\": 2, \"profiles\": [null, {\"paired\": true}]}}");
+        compare(state.bluetooth.profiles, [
+            { index: 0, paired: false, connected: false, active: false },
+            { index: 1, paired: true, connected: false, active: false }
+        ]);
+    }
+
+    function test_version_1_state_has_no_bluetooth_or_output() {
+        let state = stateOf(connectedText());
+        compare(state.bluetooth, null);
+        compare(state.output, null);
+        compare(Zmk.viewOf(state, true, "").hasBluetooth, false);
+        compare(Zmk.viewOf(state, true, "").hasOutput, false);
+    }
+
+    function test_unknown_transport_reads_as_none() {
+        let raw = v2State();
+        raw.output.transport = "carrier pigeon";
+        let view = Zmk.viewOf(stateOf(JSON.stringify(raw)), true, "");
+        compare(view.outputText, "Output: none \u00b7 USB cable: power only");
+        compare(Zmk.parse("{\"seq\": 1, \"output\": 7}").state.output, null);
+    }
+
+    function test_bluetooth_block_shows_the_profile_chips_and_legend() {
+        let view = Zmk.viewOf(stateOf(JSON.stringify(v2State())), true, "");
+        compare(view.bluetoothVisible, true);
+        compare(view.hasBluetooth, true);
+        compare(view.bluetoothLabel, "Bluetooth profile 1");
+        compare(view.bluetoothTooltip, "BT_SEL 0");
+        compare(view.profileLegend, "2 paired, 3 empty");
+        compare(view.hasBluetoothNote, false);
+        compare(view.profiles.map(function (chip) { return chip.number; }), [1, 2, 3, 4, 5]);
+        compare(view.profiles.map(function (chip) { return chip.kind; }),
+                ["active", "paired", "empty", "empty", "empty"]);
+    }
+
+    function test_chip_tooltips_say_what_each_profile_holds() {
+        let state = v2State();
+        state.bluetooth.profiles[1].connected = true;
+        state.bluetooth.profiles[2].connected = true;
+        let tips = Zmk.viewOf(state, true, "").profiles.map(function (chip) { return chip.tooltip; });
+        compare(tips, [
+            "Profile 1: active, paired, connected",
+            "Profile 2: paired, connected",
+            "Profile 3: connected, not paired",
+            "Profile 4: empty",
+            "Profile 5: empty"
+        ]);
+        state = v2State();
+        compare(Zmk.viewOf(state, true, "").profiles[1].tooltip, "Profile 2: paired, not connected");
+        compare(Zmk.viewOf(state, true, "").profiles[2].tooltip, "Profile 3: empty");
+    }
+
+    function test_unknown_active_profile_has_no_active_chip() {
+        let state = v2State();
+        state.bluetooth.activeProfile = null;
+        state.bluetooth.profiles[0].active = false;
+        let view = Zmk.viewOf(state, true, "");
+        compare(view.bluetoothLabel, "Bluetooth profile unknown");
+        compare(view.bluetoothTooltip, "BT_SEL unknown");
+        verify(view.profiles.every(function (chip) { return chip.kind !== "active"; }));
+    }
+
+    function test_legend_counts_only_paired_profiles() {
+        compare(Zmk.profileLegend([]), "0 paired, 0 empty");
+        compare(Zmk.profileLegend([{ paired: true }, { paired: true }]), "2 paired, 0 empty");
+    }
+
+    function test_output_line_names_the_transport_and_the_cable() {
+        compare(Zmk.outputLine(null), "");
+        compare(Zmk.outputLine({ transport: "usb", usbPowered: true, usbReady: true }),
+                "Output: USB \u00b7 USB: connected to a computer");
+        compare(Zmk.outputLine({ transport: "usb", usbPowered: false, usbReady: true }),
+                "Output: USB \u00b7 USB: connected to a computer");
+        compare(Zmk.outputLine({ transport: "ble", usbPowered: true, usbReady: false }),
+                "Output: Bluetooth \u00b7 USB cable: power only");
+        compare(Zmk.outputLine({ transport: "ble", usbPowered: false, usbReady: false }), "Output: Bluetooth");
+        compare(Zmk.outputLine({ transport: "none", usbPowered: false, usbReady: false }), "Output: none");
+    }
+
+    function test_v1_firmware_while_connected_asks_for_new_firmware() {
+        let view = Zmk.viewOf(stateOf(connectedText()), true, "");
+        compare(view.bluetoothVisible, true);
+        compare(view.hasBluetooth, false);
+        compare(view.hasBluetoothNote, true);
+        compare(view.bluetoothNote, "Profile info needs the new firmware");
+        compare(view.profiles, []);
+        compare(view.hasOutput, false);
+    }
+
+    function test_not_connected_shows_no_bluetooth_block() {
+        let state = v2State();
+        state.connected = false;
+        let view = Zmk.viewOf(state, true, "");
+        compare(view.bluetoothVisible, false);
+        compare(view.hasBluetooth, false);
+        compare(view.hasBluetoothNote, false);
+        compare(view.hasOutput, false);
+        compare(view.bluetoothNote, "");
+        compare(Zmk.viewOf(null, false, "").bluetoothVisible, false);
+    }
+
+    function test_output_and_profiles_reach_the_tooltip() {
+        let tip = Zmk.viewOf(stateOf(JSON.stringify(v2State())), true, "").tooltipSub;
+        verify(tip.indexOf("Bluetooth profile 1") >= 0, tip);
+        verify(tip.indexOf("Output: Bluetooth \u00b7 USB cable: power only") >= 0, tip);
+    }
+
     function test_palette_maps_each_tone_to_a_theme_color() {
         let theme = {
             textColor: "#111111",
