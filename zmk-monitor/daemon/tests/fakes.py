@@ -236,6 +236,7 @@ class FakeKeyboard:
         self.saved_combos: dict[int, m.Combo] = {}
         self.combos_unsaved = False
         self.refuse_keymap_save = False  # True: save_changes of the keymap answers GENERIC
+        self.device_info_refused: m.ErrorCondition | None = None  # set: get_device_info answers this error
         self.requests: list[m.StudioRequest] = []
         self._decoder = FrameDecoder()
         self._queue: list[bytes] = []
@@ -280,6 +281,8 @@ class FakeKeyboard:
 
     def _core(self, rid: int, req: m.CoreRequest) -> m.StudioResponse:
         if req.get_device_info:
+            if self.device_info_refused is not None:
+                return _meta_error(rid, self.device_info_refused)
             info = m.GetDeviceInfoResponse(name=self.name, serial_number=self.serial)
             return _reply(rid, core=m.CoreResponse(get_device_info=info))
         if req.get_lock_state:

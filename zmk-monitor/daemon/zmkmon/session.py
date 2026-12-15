@@ -30,6 +30,14 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 Task = Generator[Future[Any], Any, T]
 
+# Seconds to wait after each setup attempt that timed out. The last value repeats.
+SETUP_RETRY_DELAYS = (2.0, 5.0, 10.0, 30.0)
+
+
+def _retry_delay(attempt: int) -> float:
+    """The wait after the failed setup attempt with this number (the first attempt is 1)."""
+    return SETUP_RETRY_DELAYS[min(attempt, len(SETUP_RETRY_DELAYS)) - 1]
+
 
 def spawn(task: Task[T]) -> Future[T]:
     """Run a generator that yields futures. The returned future gets its return value."""
@@ -167,6 +175,7 @@ class DeviceSession:
         timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
         self.address = address
+        self._scheduler = scheduler
         self.client = StudioClient(transport, scheduler, timeout=timeout)
         self.client.on_lock_state = self._set_lock_state
         self.client.on_unsaved_changes = self._set_keymap_unsaved
@@ -182,6 +191,7 @@ class DeviceSession:
         self._cache: dict[str, Any] = {}
         self._tasks: dict[str, Future[Any]] = {}
         self._last_keymap: m.Keymap | None = None
+        self._cancel_wait: Callable[[], None] | None = None  # set while a setup retry waits
         self.hostlink_state: HostState | None = None
 
     def feed(self, chunk: bytes) -> None:
@@ -200,13 +210,19 @@ class DeviceSession:
         self._on_change()
 
     def start(self) -> Future[None]:
-        """Load the device info, lock state, layouts and keymap. Behaviors load on demand."""
-        future = spawn(self._initialise())
+        """Load the device info, lock state, layouts and keymap. Behaviors load on demand.
+
+        A timeout is retried, because the keyboard may still be starting up. The future ends when
+        the setup succeeds, fails with another error, or the session closes.
+        """
+        future = spawn(self._setup())
         future.add_done_callback(log_failure("keyboard setup failed"))
         return future
 
     def close(self) -> None:
         self.ready = False
+        if self._cancel_wait is not None:
+            self._cancel_wait()
         self.client.close(ConnectionLost("keyboard disconnected"))
 
     # --- cached reads ------------------------------------------------------
@@ -277,6 +293,41 @@ class DeviceSession:
         return spawn(self._discard_all())
 
     # --- internals ---------------------------------------------------------
+
+    def _setup(self) -> Task[None]:
+        """Run _initialise. After a timeout, wait and run it again with the next attempt number."""
+        attempt = 1
+        while True:
+            try:
+                yield from self._initialise()
+                if attempt > 1:
+                    log.info("keyboard setup succeeded on attempt %d", attempt)
+                return
+            except TimeoutError as exc:
+                delay = _retry_delay(attempt)
+                log.warning(
+                    "keyboard setup failed (attempt %d): %s; next try in %g s", attempt, exc, delay
+                )
+                yield self._pause(delay)
+                attempt += 1
+
+    def _pause(self, delay: float) -> Future[None]:
+        """A future that resolves after delay seconds. close() ends the wait early and fails it."""
+        wait: Future[None] = Future()
+
+        def resume() -> None:
+            self._cancel_wait = None
+            _settle(wait)
+
+        cancel_timer = self._scheduler.call_later(delay, resume)
+
+        def cancel() -> None:
+            self._cancel_wait = None
+            cancel_timer()
+            _settle(wait, error=ConnectionLost("keyboard disconnected"))
+
+        self._cancel_wait = cancel
+        return wait
 
     def _initialise(self) -> Task[None]:
         info = yield self.client.get_device_info()

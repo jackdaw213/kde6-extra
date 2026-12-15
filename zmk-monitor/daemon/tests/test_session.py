@@ -119,14 +119,52 @@ class DeviceSessionTest(unittest.TestCase):
     def test_close_fails_the_setup(self) -> None:
         future = self.session.start()
         self.session.close()
+        self.assertTrue(future.done(), "close() must end the setup")
         with self.assertRaises(ConnectionLost):
             future.result()
 
-    def test_silent_keyboard_times_out(self) -> None:
+    def test_setup_timeout_is_retried_and_the_second_attempt_loads_the_device(self) -> None:
+        future = self.session.start()
+        self.scheduler.fire_all()  # the first get_device_info gets no answer
+        self.assertFalse(future.done())
+        self.assertEqual(self.scheduler.live_delays(), [2.0])
+        self.assertFalse(self.session.ready)
+        self.scheduler.fire_all()  # the retry starts
+        settle(self.keyboard, future)
+        self.assertEqual(self.session.device_name, "Sofle")
+        self.assertTrue(self.session.ready)
+
+    def test_close_cancels_a_pending_retry(self) -> None:
         future = self.session.start()
         self.scheduler.fire_all()
-        with self.assertRaises(TimeoutError):
+        self.assertEqual(self.scheduler.live_delays(), [2.0])
+        requests_before = len(self.keyboard.requests)
+        self.session.close()
+        self.scheduler.fire_all()
+        self.assertEqual(len(self.keyboard.requests), requests_before, "no request after close()")
+        with self.assertRaises(ConnectionLost):
             future.result()
+
+    def test_device_error_during_setup_is_not_retried(self) -> None:
+        self.keyboard.device_info_refused = m.ErrorCondition.MSG_DECODE_FAILED
+        future = self.session.start()
+        self.keyboard.pump()
+        self.assertTrue(future.done(), "a device error must end the setup")
+        with self.assertRaises(StudioError) as caught:
+            future.result()
+        self.assertEqual(caught.exception.code, "MSG_DECODE_FAILED")
+        self.assertEqual(self.scheduler.live_delays(), [])
+
+    def test_retries_back_off_and_then_wait_thirty_seconds(self) -> None:
+        self.session.start()
+        for attempt, delay in enumerate(["2", "5", "10", "30", "30"], start=1):
+            with self.assertLogs("zmkmon.session", level="WARNING") as logs:
+                self.scheduler.fire_all()  # this attempt gets no answer
+            self.assertEqual(len(logs.records), 1, "one warning per failed attempt")
+            message = logs.records[0].getMessage()
+            self.assertIn(f"(attempt {attempt}):", message)
+            self.assertTrue(message.endswith(f"; next try in {delay} s"), message)
+            self.scheduler.fire_all()  # the wait ends and the next attempt starts
         self.assertFalse(self.session.ready)
 
 
