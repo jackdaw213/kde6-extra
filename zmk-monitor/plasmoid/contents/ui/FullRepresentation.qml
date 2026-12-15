@@ -33,6 +33,12 @@ Item {
 
     implicitWidth: Kirigami.Units.gridUnit * 22
     implicitHeight: column.implicitHeight + 2 * Kirigami.Units.largeSpacing
+    // Plasma reuses the popup size it saved for an older, smaller layout. The minimum keeps
+    // every row visible; the preferred size is the first size of a new popup.
+    Layout.minimumWidth: full.implicitWidth
+    Layout.minimumHeight: full.implicitHeight
+    Layout.preferredWidth: full.implicitWidth
+    Layout.preferredHeight: full.implicitHeight
 
     function reportResult(result) {
         actionError.text = result.ok ? "" : result.text;

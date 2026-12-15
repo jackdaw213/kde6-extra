@@ -2,6 +2,7 @@
 // are recorded, the answers are set by the test). No plasmashell, no bus.
 import QtTest
 import QtQuick
+import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import "../plasmoid/contents/ui/zmkstate.js" as Zmk
 
@@ -85,6 +86,18 @@ TestCase {
         compare(findChild(f, "gameLayerCombo").count, 4);
         compare(findChild(f, "gameLayerCombo").currentIndex, 3);
         compare(findChild(f, "gameLayerCombo").enabled, true);
+        f.destroy();
+    }
+
+    // Plasma keeps the popup size of an older layout. The minimum size stops it from cutting
+    // off the rows at the bottom (the auto game layer switch and the game layer picker).
+    function test_popup_minimum_size_holds_all_rows() {
+        let f = makeFull(viewOf(connectedState(), true));
+        verify(f.implicitHeight > 0);
+        compare(f.Layout.minimumHeight, f.implicitHeight);
+        compare(f.Layout.preferredHeight, f.implicitHeight);
+        compare(f.Layout.minimumWidth, f.implicitWidth);
+        compare(f.Layout.preferredWidth, f.implicitWidth);
         f.destroy();
     }
 
