@@ -116,6 +116,14 @@ class QmlSmokeTest(unittest.TestCase):
         self.assertEqual(self.ask(f'walk({cap % 25}, "keyCapText", [])[0].text'), "A")
         self.assertEqual(self.ask(f'walk({cap % 25}, "keyCapHold", [])[0].text'), "Meta")
 
+    def test_keycap_labels_use_qt_rendering_so_rotated_keys_stay_smooth(self) -> None:
+        qt_rendering = 0  # QQuickText::QtRendering; the Text enum is not visible from a bare expression
+        for name in ("keyCapText", "keyCapHold"):
+            texts = f'walk(contentItem, "{name}", [])'
+            self.assertGreater(self.ask(f"{texts}.length"), 0, name)
+            other = self.ask(f"{texts}.filter(function (t) {{ return t.renderType !== {qt_rendering}; }}).length")
+            self.assertEqual(other, 0, name)
+
     def test_key_click_opens_the_binding_panel_with_the_hid_picker(self) -> None:
         self.assertEqual(self.ask('walk(contentItem, "bindingPanel", [])[0].visible'), True)
         self.assertEqual(self.ask('walk(contentItem, "panelPlaceholder", [])[0].visible'), True)

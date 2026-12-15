@@ -68,6 +68,8 @@ Item {
                 id: tapText
 
                 objectName: "keyCapText"
+                // Rotated keys need text that the scene graph can transform smoothly.
+                renderType: Text.QtRendering
                 anchors.top: parent.top
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -89,6 +91,8 @@ Item {
                 id: holdText
 
                 objectName: "keyCapHold"
+                // Rotated keys need text that the scene graph can transform smoothly.
+                renderType: Text.QtRendering
                 visible: cap.label.hold !== ""
                 anchors.left: parent.left
                 anchors.right: parent.right
