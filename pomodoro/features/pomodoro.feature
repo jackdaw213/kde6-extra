@@ -81,13 +81,7 @@ Feature: Pomodoro panel widget
     When the machine ticks after restart
     Then the break deadline is anchored to the original expiry instant, not the restart time
 
-  # Superseded (removed with the Custom row in the card overhaul): the Custom
-  # one-off editor is gone — user presets cover arbitrary (work, break) pairs,
-  # and the machine still starts any preset payload (restored snapshots).
-
-  # Superseded by SPEC-006: exactly three presets, all editable; no add or delete.
-
-  Feature extension: presets, Desk Clock and chime (SPEC-006)
+  Feature extension: presets, Desk Clock and chime (SPEC-002, SPEC-006)
 
   Scenario: Three presets in one row
     Given the widget is idle
@@ -319,7 +313,7 @@ Feature: Pomodoro panel widget
     Then a fresh Presence window opens
     And after the window Auto-start can fire again
 
-  Feature extension: Working-hours gate for Auto-start (SPEC-004, amended by SPEC-007, SPEC-008 and SPEC-009)
+  Feature extension: Working hours for Auto-start (SPEC-004, SPEC-008, SPEC-009)
 
   Scenario: Auto-start fires inside Working hours
     Given the widget is idle and auto-start is on with a 5 minute window
@@ -371,7 +365,7 @@ Feature: Pomodoro panel widget
     When I click a preset, Enable, Continue, Skip, or Delay
     Then the action works exactly as it does inside Working hours
 
-# --- End-of-day stop (SPEC-005, judged by the Work target under SPEC-007, immediate under SPEC-009) ---
+# --- End-of-day stop (SPEC-005, SPEC-009) ---
 
   Scenario: The Work Block in which the target is reached stops at once
     Given a 50 minute Work Block started at 09:00 local time with the day's Work Minutes at 7 hours 59 minutes
@@ -436,8 +430,8 @@ Feature: Pomodoro panel widget
     When I Delay Break
     Then work resumes and on its first tick no Break starts and the timer is idle
 
-  Scenario: A restored phase with no recorded start keeps the old behavior
-    Given a snapshot saved before the end-of-day rule existed
+  Scenario: A restored phase with no recorded start keeps the end-of-day rule off
+    Given a restored snapshot with no recorded start instant
     When its Work Block expires after the Work target was reached
     Then a Break starts as usual
 
@@ -580,7 +574,7 @@ Feature: Pomodoro panel widget
     And the Desk Clock runs from its frozen remainder
     And the popup no longer shows "Desk clock paused"
 
-  Scenario: Auto-start keeps a Desk Clock that is switched off off
+  Scenario: Auto-start keeps a switched-off Desk Clock off
     Given the Desk Clock is switched off in the card
     When Auto-start starts a Work Block
     Then the Desk Clock stays off

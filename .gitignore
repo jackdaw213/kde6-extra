@@ -1,3 +1,9 @@
 node_modules/
 __pycache__/
 build*/
+.worktrees/
+.vscode/
+# local notes, not in git
+performance-igpu/
+# raw keyboard backup (not sanitized)
+zmk-monitor/docs/sofle-live-backup.json

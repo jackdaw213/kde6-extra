@@ -1,14 +1,31 @@
 # zmk-monitor
 
 Monitor and edit a ZMK split keyboard (Sofle, BLE) from KDE Plasma 6, without the
-ZMK Studio app. Design and phases: [PLAN.md](PLAN.md).
+ZMK Studio app. The widget and the editor speak the Studio RPC protocol themselves.
 
-## What is here (phases P1 to P6)
+## Architecture
+
+```
+Sofle <-> BlueZ (system bus) <-> zmkmond (Python daemon)
+                                   |  session bus org.kde.zmkmonitor
+                                   +-- widget (QML, WaitState long-poll)
+                                   +-- editor (PySide6, dbus-python)
+KWin script kwin/focus.js --FocusChanged--> zmkmond
+```
+
+- `zmkmond` is the only process that talks to the keyboard. It owns the request ids and the frame decoder.
+- The widget and the editor use only the session bus. Complex data crosses D-Bus as JSON strings.
+- `WaitState` times out after 20 s, below the 25 s default D-Bus timeout. The widget has no polling timer.
+- The Studio frames start with SOF `0xAB` and end with EOF `0xAD`. ESC `0xAC` precedes any of these bytes inside a payload. The keyboard sends `zmk.studio.Response` messages: `request_response` (1) and `notification` (2).
+- The keyboard firmware keeps Studio unlocked (`CONFIG_ZMK_STUDIO_LOCKING=n`).
+- The Studio schema is in `docs/proto/upstream` (stock ZMK) and `docs/proto/fork` (combos, subsystem 6).
+
+## What is here
 
 `daemon/zmkmon/` is `zmkmond`, a Python daemon:
 
 - `proto.py`, `messages.py`: protobuf wire codec and the ZMK Studio schema, with the fork combos
-  subsystem (no dependencies).
+  subsystem (no dependencies). The schema files are in `docs/proto/`.
 - `framing.py`: SOF/ESC/EOF frame layer; handles split GATT values.
 - `studio.py`: Studio RPC client (request ids, 5 s timeout, error mapping, notifications).
 - `bluez.py`: finds connected keyboards by the Studio service UUID; wraps the Studio characteristic and the hostlink feed.
@@ -56,8 +73,8 @@ The widget shows the state from the daemon. It does not talk to the keyboard.
 - Popup: device name and connection, with the "Edit keymap…" button at the right end of the
   same row. Battery bars for the left (central) and right half (`not reported` when the right
   half sends no value). Bluetooth: the selected BLE profile and one chip per profile (active,
-  paired or empty), with a legend such as `2 paired, 3 empty`. The output (USB or Bluetooth, and
-  the USB cable state). Then the current layer, a warning for unsaved changes, the focus line
+  paired or empty), with a legend such as `2 paired, 3 empty`. The output row shows the transport
+  (USB or Bluetooth) and the USB cable state. Then the current layer, a warning for unsaved changes, the focus line
   (when the desktop reports one), the auto game layer switch and the game layer picker.
   The Bluetooth block needs firmware version 2. Version 1 shows `Profile info needs the new firmware`.
 - Daemon not running: the popup shows the command to start it.
@@ -155,7 +172,10 @@ rules (keys, duplicates, slots, layer IDs). The keyboard makes the last check. I
 ## Firmware feed and auto game layer
 
 The keyboard firmware (ZMK module `zmk-hostlink`) adds a GATT service to the keyboard that
-has the Studio service. The service has two characteristics:
+has the Studio service. Stock ZMK and Studio cannot report the active layer or set a layer, so
+the module is needed for these. The module source is in the keyboard's ZMK firmware repo:
+`src/hostlink.c`, `Kconfig` and `CMakeLists.txt`, with `zephyr/module.yml` for the Zephyr build.
+The service has two characteristics:
 
 - STATE (read, notify): the highest active layer index, the active layer ids, and the
   central and peripheral battery levels (255 = unknown). Version 2 (13 bytes) adds the selected
@@ -209,10 +229,15 @@ A missing or broken file gives the defaults. The daemon writes the file when a c
 scripts/check.sh      # the gate: compile, unit tests, QML lint and tests, KWin, installer
 ```
 
-The gate uses the Qt 6 tools (`/usr/lib/qt6/bin`). It runs offscreen, with a temp config dir
-and a session bus address that has no bus.
+The gate runs these stages: byte-compile of `daemon/` and `editor/`; the daemon unit tests;
+the editor unit tests; the editor QML smoke test; qmllint on every widget and editor QML file
+and the widget JavaScript; qmltestrunner on `tests/tst_*.qml`; the syntax of `kwin/focus.js`;
+and the installer and widget metadata checks. The gate uses the Qt 6 tools (`/usr/lib/qt6/bin`).
+It runs offscreen, with a temp config dir and a session bus address that has no bus.
 
 The unit tests use a fake keyboard (`daemon/tests/fakes.py`). They need no hardware and no bus.
+The real-frame test decodes four responses that were captured from the keyboard
+(`docs/sofle-probe-frames.hex`).
 The QML tests (`tests/tst_*.qml`) use fake state JSON and a fake bus. They do not reach the real bus.
 
 ## D-Bus API

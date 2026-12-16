@@ -3,7 +3,7 @@
 ## Status
 Amended by [ADR-0002](0002-overlay-communication-channel.md): the overlay is owned by the plasmoid via LayerShellQt (Wayland layer-shell, Overlay layer) instead of a KWin script — KWin-script interactivity was proven infeasible on Plasma 6.7.5. The goal below is unchanged and still honored.
 
-## Original decision (superseded)
+## Original decision
 The break overlay is created and raised by a small KWin script (loaded over the KWin scripting DBus API) that renders a fullscreen, keepAbove window on the display. The panel widget drives it by state, not by owning the overlay window itself.
 
 ## Context

@@ -4,7 +4,7 @@
 Accepted (amends ADR-0001; ADR-0001's *goal* — a fullscreen surface that beats true-fullscreen apps — is preserved; its *mechanism* is replaced).
 
 ## Context
-ADR-0001 mandates that the break overlay be created and raised by a KWin script loaded over the KWin scripting DBus API, because a plain QML window can lose to true-fullscreen applications. The SPEC's overlay contract requires the widget to drive the overlay (show/hide/update + button state) and the overlay to report button intents back (`continuePressed`, `skipConfirmed`, `delayPressed`). That reverse direction needs a reliable channel. Feasibility probes (2026-10, live Plasma 6.7.5 on Arch, Wayland) were run before committing, as the task plan demanded.
+ADR-0001 mandates that the break overlay be created and raised by a KWin script loaded over the KWin scripting DBus API, because a plain QML window can lose to true-fullscreen applications. The SPEC's overlay contract requires the widget to drive the overlay (show/hide/update + button state) and the overlay to report button intents back (`continuePressed`, `skipConfirmed`, `delayPressed`). That reverse direction needs a reliable channel. Feasibility probes (live Plasma 6.7.5 on Arch, Wayland) were run before committing, as the task plan demanded.
 
 ## Probe results (all performed live against a real kwin_wayland session)
 

@@ -6,10 +6,9 @@ screen edge (Windows 11 Snap Assist style). This is a port of
 **KDE Plasma 6 / KWin 6** (developed and verified against KWin 6.8.2, Qt 6.12,
 Wayland on this machine).
 
-Upstream sources are kept untracked in `upstream/` (branch `main`, plus the
-upstream `plasma6-wip` branch which this port started from and fixed).
+Upstream sources are kept untracked in `upstream/` (branches `main` and `plasma6-wip`).
 
-## What was ported
+## API mapping (Plasma 5 to Plasma 6)
 
 The script is a *declarative* KWin script (QML UI + JS logic). Plasma 6 removed or
 renamed most of the scripting surface it used. Verified API mapping:
@@ -40,8 +39,7 @@ renamed most of the scripting surface it used. Verified API mapping:
 On Qt 6 QV4, `import "x.js" as Alias` gives the JS module an **isolated scope**:
 unqualified references to the QML document's root properties, ids, or sibling
 import aliases throw `ReferenceError` at runtime — and one raised inside a Wayland
-protocol callback **segfaulted the compositor** (first kwin crash on this machine;
-see the crash report of 2026-11-02). Therefore:
+protocol callback **segfaulted the compositor**. Therefore:
 
 - each JS module gets an explicit context handoff: `init(root, …)` is called from
   `Component.onCompleted` (AssistManager and WindowManager receive each other;
@@ -53,7 +51,7 @@ see the crash report of 2026-11-02). Therefore:
   `property alias …Ref: <id>`;
 - `Workspace`/`KWin` singletons resolve fine unqualified inside .js files.
 
-## Features added during the port
+## Features
 
 - **KDE-glass backdrop**: blurred desktop background behind the assist by default
   (`showDesktopBackground`, `desktopBackgroundBlur` in the settings), using the
@@ -82,9 +80,9 @@ contents/config/main.xml    KConfigXT schema (defaults: blurred background on)
 ## Install
 
 ```sh
-kpackagetool6 --type KWin/Script --install /home/jackdaw/GitHub/kde6-snap-assist
+kpackagetool6 --type KWin/Script --install /home/jackdaw/GitHub/kde6-extra/snap-assist
 # update if already installed:
-kpackagetool6 --type KWin/Script --upgrade /home/jackdaw/GitHub/kde6-snap-assist
+kpackagetool6 --type KWin/Script --upgrade /home/jackdaw/GitHub/kde6-extra/snap-assist
 ```
 
 Then reconfigure KWin or log out/in. The script is enabled by default
@@ -95,13 +93,13 @@ Management → KWin Scripts if needed.
 
 ```sh
 # ALWAYS unload first — loadDeclarativeScript stacks instances otherwise
-# (five stacked zombie instances once amplified a JS error into a compositor crash)
-qdbus org.kde.KWin /Scripting unloadScript snapAssistDev
-qdbus org.kde.KWin /Scripting loadDeclarativeScript \
+# (stacked instances amplify a JS error into a compositor crash)
+qdbus6 org.kde.KWin /Scripting unloadScript snapAssistDev
+qdbus6 org.kde.KWin /Scripting loadDeclarativeScript \
     <path>/contents/ui/main.qml snapAssistDev
-qdbus org.kde.KWin /Scripting start
+qdbus6 org.kde.KWin /Scripting start
 # unload again:
-qdbus org.kde.KWin /Scripting unloadScript snapAssistDev
+qdbus6 org.kde.KWin /Scripting unloadScript snapAssistDev
 ```
 
 KWin script errors go to the journal: `journalctl --user _COMM=kwin_wayland -f`.
@@ -115,4 +113,4 @@ compiled components by URL and can serve a stale unit for a reused path.
 - Windows on all virtual desktops are treated as "other desktops" windows
   (matches upstream Plasma 5 behavior).
 - The QV4 segfault on ReferenceError inside protocol callbacks is also a
-  KWin/Qt hardening bug — worth reporting to bugs.kde.org with the crash report.
+  KWin/Qt hardening bug. The upstream report is open: see [TODOs.md](TODOs.md).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# THE GATE for zmk-monitor (PLAN.md "Gate"). Exits 0 only if every stage passes.
+# THE GATE for zmk-monitor (README.md, "Tests and gate"). Exits 0 only if every stage passes.
 # Stages whose files do not exist yet print SKIP and do not fail.
 # Hermetic: config and runtime dirs point at a temp dir (~/.config is read-only in the sandbox),
 # and the session bus address points at a socket that does not exist, so no daemon can answer.

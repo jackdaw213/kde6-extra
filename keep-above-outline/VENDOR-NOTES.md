@@ -4,10 +4,9 @@
 - **Fork point:** commit `18c0618` (Plasma-6.8 merge), upstream version 1.3.0
 - **License:** GPL-3.0-or-later, © Matthias Bauer — preserved in `LICENSE`
   and in the SPDX headers of every source file.
-- **Reason:** research (2025-11) found upstream already implements the
-  keep-above halo indicator exactly as wanted; vendoring instead of building
-  from scratch avoids re-solving the KWin 6.8 Wayland rendering and
-  repaint-damage problems upstream already handles.
+- **Reason:** upstream already implements the keep-above halo indicator as
+  wanted. Vendoring avoids re-solving the KWin 6.8 Wayland rendering and
+  repaint-damage problems that upstream already handles.
 
 ## Files dropped from upstream
 
